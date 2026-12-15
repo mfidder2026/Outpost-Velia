@@ -8,9 +8,16 @@ let package = Package(
         .macOS(.v14)
     ],
     targets: [
+        .target(name: "GameCore", path: "Sources/GameCore"),
         .executableTarget(
             name: "OutpostVelia",
+            dependencies: ["GameCore"],
             path: "Sources/OutpostVelia"
-        )
+        ),
+        .testTarget(
+            name: "GameCoreTests",
+            dependencies: ["GameCore"],
+            path: "Tests/GameCoreTests"
+        ),
     ]
 )

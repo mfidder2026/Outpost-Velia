@@ -1,47 +1,80 @@
 import AppKit
 import SceneKit
+import GameCore
 
-// OUTPOST: The Founding of Velia — milestone M0.
+// OUTPOST: The Founding of Velia
 //
-// Boots a native macOS window with the SceneKit diorama of Velia:
-// 44 land plots around the town of Haven, plus an orbit camera.
+// Command line:
+//   OutpostVelia                 -> start the game window
+//   OutpostVelia --smoke         -> render the diorama for a moment and exit
+//   OutpostVelia --simulate [N]  -> run N headless AI games (balance checks)
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    var window: NSWindow!
+let arguments = CommandLine.arguments
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        let scnView = SCNView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
-        scnView.scene = VeliaScene.makeScene()
-        scnView.allowsCameraControl = true
-        scnView.backgroundColor = .black
-        scnView.antialiasingMode = .multisampling4X
+if arguments.contains("--simulate") {
+    let count: Int
+    if let index = arguments.firstIndex(of: "--simulate"), arguments.count > index + 1,
+       let parsed = Int(arguments[index + 1]) {
+        count = parsed
+    } else {
+        count = 10
+    }
+    let seed: UInt64?
+    if let index = arguments.firstIndex(of: "--seed"), arguments.count > index + 1 {
+        seed = UInt64(arguments[index + 1])
+    } else {
+        seed = nil
+    }
+    let showLog = arguments.contains("--log")
+    let modes: [GameMode] = [.beginner, .standard, .tournament]
+    var collapsed = 0
+    for game in 1...max(1, count) {
+        let mode = modes[(game - 1) % modes.count]
+        let state = GameSimulator.run(seed: seed.map { $0 + UInt64(game) }, mode: mode)
+        let scores = state.players.map { "\($0.name):$\($0.money)/score\($0.score)" }.joined(separator: "  ")
+        let colony = state.players.reduce(0) { $0 + $1.score }
+        if state.ending?.collapsed == true { collapsed += 1 }
+        print("game \(game) [\(mode.rawValue)] rounds=\(state.round)/\(state.totalRounds) phase=\(state.phase.rawValue) colony=\(colony) ending=\(state.ending?.title ?? "-")")
+        print("  \(scores)")
+        if showLog {
+            for line in state.log { print("  | \(line)") }
+        }
+    }
+    if count > 1 {
+        print("collapses: \(collapsed)/\(count)")
+    }
+    exit(EXIT_SUCCESS)
+}
 
-        window = NSWindow(
-            contentRect: scnView.frame,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "OUTPOST: The Founding of Velia"
-        window.contentView = scnView
-        window.center()
-        window.makeKeyAndOrderFront(nil)
+if arguments.contains("--smoke") {
+    // Render the M0 diorama briefly, then exit cleanly.
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
 
-        NSApp.activate(ignoringOtherApps: true)
-
-        // `--smoke` renders for a moment and exits cleanly (CI-style check).
-        if CommandLine.arguments.contains("--smoke") {
+    final class SmokeDelegate: NSObject, NSApplicationDelegate {
+        var window: NSWindow!
+        func applicationDidFinishLaunching(_ notification: Notification) {
+            let scnView = SCNView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+            scnView.scene = VeliaScene.makeScene()
+            window = NSWindow(contentRect: scnView.frame,
+                              styleMask: [.titled, .closable],
+                              backing: .buffered, defer: false)
+            window.title = "Velia smoke test"
+            window.contentView = scnView
+            window.makeKeyAndOrderFront(nil)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                 print("smoke test OK")
                 exit(EXIT_SUCCESS)
             }
         }
     }
-
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
-    }
+    let delegate = SmokeDelegate()
+    app.delegate = delegate
+    app.run()
+    exit(EXIT_SUCCESS)
 }
+
+// MARK: - Game window
 
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
