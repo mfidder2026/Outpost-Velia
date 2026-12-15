@@ -355,7 +355,7 @@ public struct GameState: Codable, Sendable {
         appendLog("Auctioning plot \(plotID) (\(plots[plotID].terrain.displayName)).")
     }
 
-    mutating func bid(playerID: Int) {
+    public mutating func bid(playerID: Int) {
         guard phase == .landAuction, var au = auction, au.current != nil,
               !au.passed.contains(playerID), au.highestBidder != playerID,
               players[playerID].money >= au.currentBid + Rules.auctionStep else { return }
@@ -365,14 +365,14 @@ public struct GameState: Codable, Sendable {
         resolveAuctionIfDone()
     }
 
-    mutating func passAuction(playerID: Int) {
+    public mutating func passAuction(playerID: Int) {
         guard phase == .landAuction, var au = auction, au.current != nil else { return }
         au.passed.insert(playerID)
         auction = au
         resolveAuctionIfDone()
     }
 
-    mutating func tickAuction(_ dt: Double) {
+    public mutating func tickAuction(_ dt: Double) {
         guard phase == .landAuction, var au = auction, au.current != nil else { return }
         au.timer -= dt
         auction = au
@@ -382,7 +382,7 @@ public struct GameState: Codable, Sendable {
     }
 
     mutating func resolveAuctionIfDone() {
-        guard var au = auction, let current = au.current else { return }
+        guard let au = auction, let current = au.current else { return }
         let everyoneButOnePassed = au.passed.count >= players.count - 1
         if !everyoneButOnePassed && au.timer > 0 { return }
 
@@ -499,7 +499,7 @@ public struct GameState: Codable, Sendable {
 
     @discardableResult
     public mutating func transferHauler(playerID: Int, fromPlot: Int, toPlot: Int) -> Bool {
-        guard phase == .build, var b = build, let turn = b.turn, turn.playerID == playerID,
+        guard phase == .build, let turn = build?.turn, turn.playerID == playerID,
               let hauler = plots[fromPlot].hauler, plots[fromPlot].owner == playerID,
               plots[toPlot].owner == playerID, plots[toPlot].hauler == nil else { return false }
         plots[fromPlot].hauler = nil
@@ -515,6 +515,20 @@ public struct GameState: Codable, Sendable {
         plots[plotID].hauler = nil
         players[playerID].money += 50
         appendLog("Player \(playerID + 1) sells a hauler back to town for $50.")
+        return true
+    }
+
+    /// Pick an installed hauler back up (to move or re-equip it later).
+    @discardableResult
+    public mutating func pickupHauler(playerID: Int, plotID: Int) -> Bool {
+        guard phase == .build, var b = build, var turn = b.turn,
+              turn.playerID == playerID, turn.pendingHauler == nil,
+              plots[plotID].owner == playerID, let hauler = plots[plotID].hauler else { return false }
+        plots[plotID].hauler = nil
+        turn.pendingHauler = hauler
+        b.turn = turn
+        build = b
+        appendLog("Player \(playerID + 1) picks up a hauler from plot \(plotID).")
         return true
     }
 
@@ -568,7 +582,7 @@ public struct GameState: Codable, Sendable {
     /// Finish the current build turn and move to the next one (or harvest).
     public mutating func endBuildTurn() {
         guard var b = build, b.turn != nil else { return }
-        if let pending = b.turn?.pendingHauler {
+        if b.turn?.pendingHauler != nil {
             appendLog("Player \(b.turn!.playerID + 1)'s uninstalled hauler wandered off!")
         }
         b.turn = nil
@@ -704,7 +718,7 @@ public struct GameState: Codable, Sendable {
         return (depotStock[resource] ?? 0) > 0
     }
 
-    mutating func moveFigure(playerID: Int, dx: Double, dy: Double) {
+    public mutating func moveFigure(playerID: Int, dx: Double, dy: Double) {
         guard phase == .market, var m = market, m.stage == .running,
               var fig = m.figures[playerID] else { return }
         fig.x = min(1, max(0, fig.x + dx))
@@ -713,13 +727,13 @@ public struct GameState: Codable, Sendable {
         market = m
     }
 
-    mutating func setAsk(playerID: Int, price: Int) {
+    public mutating func setAsk(playerID: Int, price: Int) {
         guard var m = market, m.roles[playerID] == .sell else { return }
         m.asks[playerID] = min(999, max(1, price))
         market = m
     }
 
-    mutating func chooseRole(playerID: Int, role: MarketState.Role) {
+    public mutating func chooseRole(playerID: Int, role: MarketState.Role) {
         guard phase == .market, var m = market, m.stage == .roleChoice else { return }
         m.roles[playerID] = role
         market = m

@@ -184,7 +184,7 @@ public enum RulesEngine {
         let totalVoltite = state.players.reduce(0) { $0 + $1.amount(.voltite) } + (state.depotStock[.voltite] ?? 0)
         let collapsed = totalGrain == 0 && totalVoltite == 0
 
-        var report = HarvestReport(round: round, globalEvent: event, playerEvents: playerEvents,
+        let report = HarvestReport(round: round, globalEvent: event, playerEvents: playerEvents,
                                    perPlayer: reports, colonyCollapsed: collapsed)
         state.rng = rng
         state.lastHarvest = report

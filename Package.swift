@@ -12,7 +12,8 @@ let package = Package(
         .executableTarget(
             name: "OutpostVelia",
             dependencies: ["GameCore"],
-            path: "Sources/OutpostVelia"
+            path: "Sources/OutpostVelia",
+            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "GameCoreTests",
