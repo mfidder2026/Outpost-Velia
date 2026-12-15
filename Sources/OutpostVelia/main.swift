@@ -47,15 +47,17 @@ if arguments.contains("--simulate") {
 }
 
 if arguments.contains("--smoke") {
-    // Render the M0 diorama briefly, then exit cleanly.
+    // Render the Velia diorama briefly, then exit cleanly.
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
 
     final class SmokeDelegate: NSObject, NSApplicationDelegate {
         var window: NSWindow!
         func applicationDidFinishLaunching(_ notification: Notification) {
+            let demo = GameState(mode: .standard, humanRaces: [.bumpkin],
+                                 aiDifficulty: .normal, seed: 42)
             let scnView = SCNView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
-            scnView.scene = VeliaScene.makeScene()
+            scnView.scene = MapView3D.makeScene(from: demo)
             window = NSWindow(contentRect: scnView.frame,
                               styleMask: [.titled, .closable],
                               backing: .buffered, defer: false)

@@ -60,6 +60,9 @@ final class GameViewModel: ObservableObject {
     private var timer: Timer?
     private var toastExpiry: Date?
     private var eventMonitor: Any?
+    private var lastPhase: Phase?
+    private var lastTradeCount = -1
+    private var lastTradeResource: Resource?
 
     init() {
         let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
@@ -106,6 +109,9 @@ final class GameViewModel: ObservableObject {
         roleCursor = [:]
         collusion = nil
         lastFireAt = [:]
+        lastPhase = nil
+        lastTradeCount = -1
+        lastTradeResource = nil
     }
 
     // MARK: Clock
@@ -148,11 +154,45 @@ final class GameViewModel: ObservableObject {
         }
 
         if changed { state = s }
+        detectAudioCues(s)
         refreshPhaseUIIfNeeded()
 
         if let expiry = toastExpiry, Date() > expiry {
             toast = nil
             toastExpiry = nil
+        }
+    }
+
+    /// Plays synthesized jingles on phase transitions and trades.
+    private func detectAudioCues(_ s: GameState) {
+        if s.phase != lastPhase {
+            lastPhase = s.phase
+            switch s.phase {
+            case .harvest:
+                if s.lastHarvest?.globalEvent != nil { SoundFX.play("alarm") }
+                else { SoundFX.play("blip") }
+            case .market:
+                SoundFX.play("blip")
+            case .ledger:
+                SoundFX.play("chime")
+            case .gameOver:
+                if s.ending?.collapsed == true { SoundFX.play("dirge") }
+                else { SoundFX.play("fanfare") }
+            default:
+                break
+            }
+        }
+        if s.phase == .market, let m = s.market {
+            if lastTradeResource != m.resource {
+                lastTradeResource = m.resource
+                lastTradeCount = m.tradesThisAuction
+            } else if m.tradesThisAuction > lastTradeCount {
+                lastTradeCount = m.tradesThisAuction
+                SoundFX.play("chime")
+            }
+        } else {
+            lastTradeResource = nil
+            lastTradeCount = -1
         }
     }
 
@@ -223,6 +263,7 @@ final class GameViewModel: ObservableObject {
                 var mutable = s
                 if mutable.claimPlot(playerID: playerID) {
                     state = mutable
+                    SoundFX.play("thud")
                     showToast("Player \(playerID + 1) claims a plot!")
                 } else {
                     showToast("Nothing to claim right now…")
@@ -230,7 +271,10 @@ final class GameViewModel: ObservableObject {
             }
         case .landAuction:
             var mutable = s
-            if stroke.action == .fire { mutable.bid(playerID: playerID) }
+            if stroke.action == .fire {
+                mutable.bid(playerID: playerID)
+                SoundFX.play("blip")
+            }
             if stroke.action == .secondary { mutable.passAuction(playerID: playerID) }
             state = mutable
         case .build:
@@ -302,7 +346,10 @@ final class GameViewModel: ObservableObject {
             if did { showToast("Hauler installed!") }
         } else if s.build?.grummlePlot == plotID {
             did = s.catchGrummle(playerID: playerID)
-            if did { showToast("Grummle caught! +$\(Rules.grummleBounty(round: s.round))") }
+            if did {
+                SoundFX.play("coin")
+                showToast("Grummle caught! +$\(Rules.grummleBounty(round: s.round))")
+            }
         }
         if did { state = s } else { showToast("Nothing to do on that plot.") }
     }
@@ -313,6 +360,7 @@ final class GameViewModel: ObservableObject {
         guard var s = state, let pid = s.build?.turn?.playerID else { return }
         if s.buyHauler(playerID: pid, type: type) {
             state = s
+            SoundFX.play("blip")
             buildSheet = nil
             showToast("Hauler bought — drag it to one of your plots!")
         } else {
@@ -341,7 +389,10 @@ final class GameViewModel: ObservableObject {
 
     func enterSaloon() {
         guard var s = state, let pid = s.build?.turn?.playerID else { return }
-        if s.enterSaloon(playerID: pid) { state = s }
+        if s.enterSaloon(playerID: pid) {
+            state = s
+            SoundFX.play("coin")
+        }
         buildSheet = nil
     }
 

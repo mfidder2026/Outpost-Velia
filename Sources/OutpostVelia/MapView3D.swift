@@ -82,11 +82,19 @@ struct MapView3D: NSViewRepresentable {
             if let hauler = plot.hauler {
                 let marker = makeHaulerMarker(type: hauler.type)
                 marker.position = plotPosition(row: plot.row, col: plot.col) + SCNVector3(0, 0.35, 0)
+                // Gentle bobbing so working haulers feel alive.
+                let bob = 0.7 + Double(plot.id % 5) * 0.09
+                marker.runAction(SCNAction.repeatForever(SCNAction.sequence([
+                    SCNAction.moveBy(x: 0, y: 0.08, z: 0, duration: bob),
+                    SCNAction.moveBy(x: 0, y: -0.08, z: 0, duration: bob),
+                ])))
                 scene.rootNode.addChildNode(marker)
             }
             if state.mode.hasLumite && plot.surveyed && plot.lumiteQuality > 0 {
                 let glow = makeLumiteGlow(quality: plot.lumiteQuality)
                 glow.position = plotPosition(row: plot.row, col: plot.col) + SCNVector3(0.3, 0.25, 0.3)
+                glow.runAction(SCNAction.repeatForever(
+                    SCNAction.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 2.5)))
                 scene.rootNode.addChildNode(glow)
             }
         }
@@ -114,6 +122,10 @@ struct MapView3D: NSViewRepresentable {
             wampus.geometry?.firstMaterial?.diffuse.contents = NSColor(red: 0.15, green: 0.05, blue: 0.2, alpha: 1)
             wampus.geometry?.firstMaterial?.emission.contents = NSColor(red: 0.5, green: 0.1, blue: 0.7, alpha: 1)
             wampus.position = plotPosition(row: plot.row, col: plot.col) + SCNVector3(0, 0.45, 0)
+            wampus.runAction(SCNAction.repeatForever(SCNAction.sequence([
+                SCNAction.scale(to: 1.3, duration: 0.3),
+                SCNAction.scale(to: 0.85, duration: 0.3),
+            ])))
             scene.rootNode.addChildNode(wampus)
         }
 
@@ -139,14 +151,9 @@ struct MapView3D: NSViewRepresentable {
     private static func makeTile(for plot: Plot) -> SCNNode {
         let box = SCNBox(width: 0.92, height: 0.12, length: 0.92, chamferRadius: 0.02)
         let material = SCNMaterial()
-        switch plot.terrain {
-        case .plains:
-            material.diffuse.contents = NSColor(red: 0.42, green: 0.58, blue: 0.30, alpha: 1)
-        case .river:
-            material.diffuse.contents = NSColor(red: 0.20, green: 0.42, blue: 0.78, alpha: 1)
-        case .mountain:
-            material.diffuse.contents = NSColor(red: 0.52, green: 0.45, blue: 0.38, alpha: 1)
-        }
+        material.diffuse.contents = PixelTextures.tile(for: plot.terrain)
+        material.diffuse.wrapS = .repeat
+        material.diffuse.wrapT = .repeat
         box.firstMaterial = material
         let node = SCNNode(geometry: box)
         if plot.terrain == .river { node.position.y = -0.04 }
@@ -239,7 +246,11 @@ struct MapView3D: NSViewRepresentable {
         haven.position = havenPosition
 
         let plaza = SCNBox(width: 1.9, height: 0.14, length: 1.9, chamferRadius: 0.03)
-        plaza.firstMaterial?.diffuse.contents = NSColor(red: 0.76, green: 0.63, blue: 0.42, alpha: 1)
+        let plazaMaterial = SCNMaterial()
+        plazaMaterial.diffuse.contents = PixelTextures.plaza()
+        plazaMaterial.diffuse.wrapS = .repeat
+        plazaMaterial.diffuse.wrapT = .repeat
+        plaza.firstMaterial = plazaMaterial
         haven.addChildNode(SCNNode(geometry: plaza))
 
         let buildingSpecs: [(x: CGFloat, z: CGFloat, w: CGFloat, h: CGFloat, d: CGFloat)] = [

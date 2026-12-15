@@ -1,9 +1,25 @@
 import SwiftUI
 import GameCore
 
+/// Root view: menu → setup → game (phase-driven screens).
+struct GameView: View {
+    @ObservedObject var viewModel: GameViewModel
+
+    var body: some View {
+        switch viewModel.screen {
+        case .menu:
+            MenuView(viewModel: viewModel)
+        case .setup:
+            SetupView(viewModel: viewModel)
+        case .game:
+            GameScreen(viewModel: viewModel)
+        }
+    }
+}
+
 /// Routes the visible screen per game phase and draws the shared HUD
 /// (top bar, toast, log strip).
-struct GameView: View {
+struct GameScreen: View {
     @ObservedObject var viewModel: GameViewModel
 
     var body: some View {

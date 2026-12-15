@@ -5,6 +5,7 @@ import GameCore
 
 struct MenuView: View {
     @ObservedObject var viewModel: GameViewModel
+    @State private var showHelp = false
 
     var body: some View {
         ZStack {
@@ -44,6 +45,9 @@ struct MenuView: View {
                     MenuButton(title: "Load Game", systemImage: "folder") {
                         viewModel.loadGame()
                     }
+                    MenuButton(title: "How to Play", systemImage: "questionmark.circle") {
+                        showHelp = true
+                    }
                     MenuButton(title: "Quit", systemImage: "power") {
                         NSApp.terminate(nil)
                     }
@@ -55,6 +59,45 @@ struct MenuView: View {
                     .foregroundStyle(Color.white.opacity(0.3))
                     .padding(.bottom, 16)
             }
+
+            if showHelp {
+                helpOverlay
+            }
+        }
+    }
+
+    private var helpOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.8).ignoresSafeArea()
+                .onTapGesture { showHelp = false }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("HOW TO PLAY")
+                        .font(.system(size: 20, weight: .black, design: .monospaced))
+                        .foregroundStyle(Color(red: 0.95, green: 0.85, blue: 0.55))
+                    Group {
+                        Text("Goal: end the game richest — but keep the whole colony alive, or everyone loses.")
+                        Text("Each round: ① LAND CLAIM — a frame sweeps the 44 plots; hit Fire when it's on a plot you want. ② LAND AUCTIONS — bid or pass. ③ BUILD — walk around Haven: buy & equip H.A.U.L.E.R.s at the Corral, install them on your plots, survey for lumite, list land, catch the Grummle, or drink at the Saloon to end your turn early. ④ HARVEST — your haulers produce; hungry settlers (low grain) get less build time; every non-voltite hauler eats 1 voltite or it stalls. ⑤ MARKET — pick Buy/Sell/Skip, then walk your figure into another figure to trade at their price. The Depot 🏪 always trades inside its price band. Two humans touching + firing together = private deal 🤝.")
+                        Text("Resources: 🌾 Grain (eat it, or lose time) · ⚡ Voltite (powers haulers) · ⛏️ Ferrite (mined metal; the Depot needs it to build haulers — hoard it and prices explode) · 💎 Lumite (tournament only; hidden seams, export gold).")
+                        Text("Production grows when the same resource sits next to itself (+1) and when you run 3/6/9… plots of one crop (+1 each set).")
+                        Text("Controls — P1: WASD + Space (fire) + E (pass/secondary), Q/E price. P2: arrows + Return, . / , · P3: TFGH + Y, U · P4: IJKL + O, P. Mouse works everywhere too.")
+                    }
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.85))
+                }
+                .padding(24)
+                .frame(maxWidth: 640)
+            }
+            .background(Color(red: 0.08, green: 0.06, blue: 0.14))
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.2), lineWidth: 1))
+            .frame(maxWidth: 720, maxHeight: 560)
+            Button("Close", action: { showHelp = false })
+                .font(.system(size: 12, design: .monospaced))
+                .padding(8)
+                .background(Color.white.opacity(0.1))
+                .clipShape(Capsule())
+                .offset(y: 300)
         }
     }
 }
