@@ -258,9 +258,13 @@ public enum AIBrain {
         case .ferrite: maxPay = 85 + Int(30 * state.aiDifficulty.priceSkill)
         case .lumite: return false // AI never buys lumite (nobody sells it but them)
         }
-        // Desperation pays.
-        if resource == .voltite && buyer.amount(.voltite) == 0 { maxPay += 40 }
-        if resource == .grain && buyer.amount(.grain) == 0 { maxPay += 40 }
+        // Desperation pays: a starving settler holds out for almost any price,
+        // which is what lets skillful sellers squeeze a monopoly.
+        if resource == .voltite && buyer.amount(.voltite) == 0 { maxPay += 100 }
+        if resource == .grain && buyer.amount(.grain) == 0 { maxPay += 100 }
+        if (resource == .grain || resource == .voltite) && buyer.amount(resource) == 0 {
+            maxPay = max(maxPay, 180)
+        }
         return price <= maxPay && buyer.money >= price
     }
 
