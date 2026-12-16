@@ -15,8 +15,22 @@ loses.
 
 ## Status
 
-**Release 1.1 — "the fun pass".** All milestones done, plus a major
-presentation upgrade:
+**Release 1.2 — "cartoon planet pass".** All milestones done, plus:
+
+- **Velia is a real planet now**: the 44 plots sit on a curved planet
+  crust with atmosphere halo, rocks, glow-crystals, alien flora, craters
+  and the parked colony ship on its landing pad southeast of Haven
+- **Cartoon alien settlers**: eight fully rebuilt low-poly races with
+  big eyes and chunky proportions (pot-bellied Bumpkin with straw hat,
+  robed Sage with glow staff, cyclops Tincan robot, bubbling Ooze with
+  floating collar, big-headed Stiltling, Pouchie with a baby in the
+  pouch, crested Raptor, gilled Finn) — all ~2× bigger, with player-
+  colored bands
+- **Landing cinematic intro**: the colony ship descends through the
+  sky, thumps down in a dust cloud, four aliens hop out and look around
+  their new planet, with whoosh/thud/hatch/chatter SFX over the theme
+- Critter haulers ("ezeltjes") got chunkier: big ears, lantern
+  antenna, glowing cargo crate
 
 - Animated intro sequence (starfield → planet Velia rises → colony ship
   lands → title), procedural chiptune soundtrack & SFX (zero audio

@@ -299,8 +299,8 @@ struct AvatarPreviewView: NSViewRepresentable {
 
         let camera = SCNNode()
         camera.camera = SCNCamera()
-        camera.position = SCNVector3(0, 0.55, 1.15)
-        camera.look(at: SCNVector3(0, 0.25, 0))
+        camera.position = SCNVector3(0, 0.85, 2.1)
+        camera.look(at: SCNVector3(0, 0.55, 0))
         scene.rootNode.addChildNode(camera)
 
         view.scene = scene

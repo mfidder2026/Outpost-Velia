@@ -73,13 +73,13 @@ enum WorldKit {
     static func plotPosition(row: Int, col: Int) -> SCNVector3 {
         let x = CGFloat(col) - CGFloat(MapGen.columns - 1) / 2
         let z = CGFloat(row) - CGFloat(MapGen.rows - 1) / 2
-        return SCNVector3(x, 0, z)
+        return SCNVector3(x, surfaceY(x: x, z: z) + 0.02, z)
     }
 
     static var havenPosition: SCNVector3 {
         let x = CGFloat(3.5) - CGFloat(MapGen.columns - 1) / 2
         let z = CGFloat(2.5) - CGFloat(MapGen.rows - 1) / 2
-        return SCNVector3(x, 0, z)
+        return SCNVector3(x, surfaceY(x: x, z: z) + 0.02, z)
     }
 
     static func tile(for plot: Plot, textured: Bool = true) -> SCNNode {
@@ -131,213 +131,159 @@ enum WorldKit {
         return root
     }
 
-    // MARK: Critter haulers (the "ezeltjes")
+    // MARK: Critter haulers & avatars (detailed models live in Aliens.swift)
 
-    /// A cute little four-legged hauler bot, tinted by the resource it works.
     static func critter(type: Resource) -> SCNNode {
-        let root = SCNNode()
-        let color = resourceColor(type)
-        let dark = blend(color, 0.35, .black)
-
-        let body = node(SCNBox(width: 0.24, height: 0.17, length: 0.36, chamferRadius: 0.05), color)
-        body.position.y = 0.2
-        root.addChildNode(body)
-
-        let head = node(SCNBox(width: 0.15, height: 0.13, length: 0.14, chamferRadius: 0.04), dark)
-        head.position = SCNVector3(0, 0.28, 0.22)
-        root.addChildNode(head)
-
-        for x in [-0.045, 0.045] {
-            let ear = node(SCNCone(topRadius: 0.005, bottomRadius: 0.03, height: 0.09), dark)
-            ear.position = SCNVector3(x, 0.38, 0.2)
-            root.addChildNode(ear)
-        }
-
-        // Eyes.
-        for x in [-0.04, 0.04] {
-            let eye = node(SCNSphere(radius: 0.018), .white, emission: NSColor.white)
-            eye.position = SCNVector3(x, 0.3, 0.29)
-            root.addChildNode(eye)
-        }
-
-        // Legs.
-        for (x, z) in [(-0.08, 0.11), (0.08, 0.11), (-0.08, -0.11), (0.08, -0.11)] {
-            let leg = node(SCNCylinder(radius: 0.028, height: 0.14), NSColor(white: 0.25, alpha: 1))
-            leg.position = SCNVector3(x, 0.07, z)
-            root.addChildNode(leg)
-        }
-
-        // Cargo crate glowing in the resource color.
-        let cargo = node(SCNBox(width: 0.16, height: 0.1, length: 0.16, chamferRadius: 0.02),
-                         color, emission: blend(color, 0.5, .black))
-        cargo.position = SCNVector3(0, 0.33, -0.08)
-        root.addChildNode(cargo)
-
-        // Tail.
-        let tail = node(SCNCylinder(radius: 0.015, height: 0.1), dark)
-        tail.position = SCNVector3(0, 0.26, -0.2)
-        tail.eulerAngles = SCNVector3(CGFloat.pi / 4, 0, 0)
-        root.addChildNode(tail)
-
-        addIdleBob(root, amplitude: 0.015, duration: 0.7)
-        return root
+        Aliens.critter(type: type)
     }
 
-    // MARK: Race avatars
-
-    /// ~0.5-unit-tall low-poly colonist per race, with a player-colored
-    /// ring and scarf so hotseat players can tell theirs apart.
     static func avatar(race: Race, playerID: Int) -> SCNNode {
+        Aliens.build(race: race, playerID: playerID)
+    }
+
+    // MARK: The planet
+
+    /// Velia is a small planet: the 44 plots sit on its curved upper crust,
+    /// decorations and the colony ship around it.
+    public static let planetRadius: CGFloat = 13
+    public static let planetCenterY: CGFloat = -13.16
+
+    /// Height of the planet surface above the "sea level" datum at (x, z).
+    public static func surfaceY(x: CGFloat, z: CGFloat) -> CGFloat {
+        let r2 = x * x + z * z
+        guard r2 < planetRadius * planetRadius else { return planetCenterY + 0.05 }
+        return planetCenterY + (planetRadius * planetRadius - r2).squareRoot()
+    }
+
+    /// The whole planet: sphere body, atmosphere glow, surface decorations
+    /// (rocks, crystals, alien flora, craters) and the landing site with
+    /// the parked colony ship.
+    static func planetBody(ship: ShipPlacement = .parked) -> SCNNode {
         let root = SCNNode()
-        let color = playerColor(playerID)
-        let skin = raceColor(race)
 
-        // Team ring.
-        let ring = node(SCNCylinder(radius: 0.17, height: 0.02), color,
-                        emission: blend(color, 0.5, .black))
-        ring.position.y = 0.012
-        root.addChildNode(ring)
+        // Body.
+        let sphere = SCNNode(geometry: SCNSphere(radius: planetRadius))
+        sphere.geometry?.firstMaterial?.diffuse.contents =
+            NSColor(red: 0.38, green: 0.34, blue: 0.21, alpha: 1)
+        sphere.geometry?.firstMaterial?.lightingModel = .lambert
+        sphere.position.y = planetCenterY
+        root.addChildNode(sphere)
 
-        let body = SCNNode()
-        switch race {
-        case .bumpkin:
-            let belly = node(SCNSphere(radius: 0.14), skin)
-            belly.geometry?.firstMaterial?.diffuse.contents = skin
-            (belly.geometry as? SCNSphere)?.radius = 0.14
-            belly.scale = SCNVector3(1, 0.9, 1)
-            belly.position.y = 0.15
-            body.addChildNode(belly)
-            let hat = node(SCNCone(topRadius: 0.02, bottomRadius: 0.17, height: 0.1),
-                           NSColor(red: 0.85, green: 0.72, blue: 0.35, alpha: 1))
-            hat.position.y = 0.3
-            body.addChildNode(hat)
-        case .sage:
-            let robe = node(SCNCone(topRadius: 0.03, bottomRadius: 0.13, height: 0.36), skin)
-            robe.position.y = 0.19
-            body.addChildNode(robe)
-            let head = node(SCNSphere(radius: 0.075), NSColor(red: 0.85, green: 0.72, blue: 0.6, alpha: 1))
-            head.position.y = 0.42
-            body.addChildNode(head)
-            let beard = node(SCNBox(width: 0.09, height: 0.08, length: 0.04, chamferRadius: 0.01), .white)
-            beard.position = SCNVector3(0, 0.36, 0.055)
-            body.addChildNode(beard)
-        case .tincan:
-            let torso = node(SCNBox(width: 0.18, height: 0.2, length: 0.14, chamferRadius: 0.02), skin)
-            torso.position.y = 0.16
-            body.addChildNode(torso)
-            let head = node(SCNBox(width: 0.15, height: 0.13, length: 0.13, chamferRadius: 0.02),
-                            blend(skin, 0.2, .white))
-            head.position.y = 0.34
-            body.addChildNode(head)
-            let antenna = node(SCNCylinder(radius: 0.008, height: 0.09), NSColor(white: 0.4, alpha: 1))
-            antenna.position.y = 0.45
-            body.addChildNode(antenna)
-            let bulb = node(SCNSphere(radius: 0.022), .systemRed, emission: .systemRed)
-            bulb.position.y = 0.51
-            body.addChildNode(bulb)
-            for x in [-0.035, 0.035] {
-                let eye = node(SCNSphere(radius: 0.016), NSColor(red: 1, green: 0.8, blue: 0.2, alpha: 1),
-                               emission: NSColor(red: 0.8, green: 0.6, blue: 0.1, alpha: 1))
-                eye.position = SCNVector3(x, 0.35, 0.068)
-                body.addChildNode(eye)
-            }
-        case .ooze:
-            let blob = node(SCNSphere(radius: 0.15), skin)
-            blob.geometry?.firstMaterial?.transparency = 0.8
-            blob.scale = SCNVector3(1.1, 0.75, 1.1)
-            blob.position.y = 0.12
-            body.addChildNode(blob)
-            let shine = node(SCNSphere(radius: 0.03), .white)
-            shine.geometry?.firstMaterial?.transparency = 0.7
-            shine.position = SCNVector3(-0.05, 0.2, 0.08)
-            body.addChildNode(shine)
-        case .stiltling:
-            for x in [-0.05, 0.05] {
-                let leg = node(SCNCylinder(radius: 0.018, height: 0.26), blend(skin, 0.3, .black))
-                leg.position = SCNVector3(x, 0.13, 0)
-                body.addChildNode(leg)
-            }
-            let torso = node(SCNSphere(radius: 0.085), skin)
-            torso.scale = SCNVector3(1, 1.2, 1)
-            torso.position.y = 0.32
-            body.addChildNode(torso)
-            let head = node(SCNSphere(radius: 0.06), blend(skin, 0.2, .white))
-            head.position.y = 0.46
-            body.addChildNode(head)
-        case .pouchie:
-            let body_ = node(SCNSphere(radius: 0.14), skin)
-            body_.scale = SCNVector3(1, 1.05, 0.95)
-            body_.position.y = 0.17
-            body.addChildNode(body_)
-            let pouch = node(SCNSphere(radius: 0.075), blend(skin, 0.3, .black))
-            pouch.scale = SCNVector3(1, 0.8, 0.6)
-            pouch.position = SCNVector3(0, 0.12, 0.1)
-            body.addChildNode(pouch)
-            for x in [-0.07, 0.07] {
-                let ear = node(SCNCone(topRadius: 0.01, bottomRadius: 0.035, height: 0.1), skin)
-                ear.position = SCNVector3(x, 0.32, 0)
-                body.addChildNode(ear)
-            }
-        case .raptor:
-            let torso = node(SCNBox(width: 0.13, height: 0.15, length: 0.26, chamferRadius: 0.04), skin)
-            torso.position.y = 0.18
-            body.addChildNode(torso)
-            let head = node(SCNBox(width: 0.1, height: 0.1, length: 0.14, chamferRadius: 0.03),
-                            blend(skin, 0.15, .white))
-            head.position = SCNVector3(0, 0.3, 0.13)
-            body.addChildNode(head)
-            let tail = node(SCNCone(topRadius: 0.05, bottomRadius: 0.005, height: 0.22), skin)
-            tail.position = SCNVector3(0, 0.2, -0.2)
-            tail.eulerAngles = SCNVector3(-CGFloat.pi / 2.4, 0, 0)
-            body.addChildNode(tail)
-            for x in [-0.045, 0.045] {
-                let leg = node(SCNCylinder(radius: 0.022, height: 0.12), blend(skin, 0.3, .black))
-                leg.position = SCNVector3(x, 0.06, 0)
-                body.addChildNode(leg)
-            }
-        case .finn:
-            let body_ = node(SCNSphere(radius: 0.13), skin)
-            body_.scale = SCNVector3(0.9, 1, 1.35)
-            body_.position.y = 0.18
-            body.addChildNode(body_)
-            let tail = node(SCNCone(topRadius: 0.09, bottomRadius: 0.01, height: 0.14),
-                            blend(skin, 0.25, .black))
-            tail.position = SCNVector3(0, 0.18, -0.2)
-            tail.eulerAngles = SCNVector3(CGFloat.pi / 2, 0, 0)
-            body.addChildNode(tail)
-            let fin = node(SCNCone(topRadius: 0.05, bottomRadius: 0.005, height: 0.1),
-                           blend(skin, 0.25, .black))
-            fin.position = SCNVector3(0, 0.33, -0.02)
-            body.addChildNode(fin)
-            for x in [-0.05, 0.05] {
-                let eye = node(SCNSphere(radius: 0.022), .white)
-                eye.position = SCNVector3(x, 0.22, 0.12)
-                body.addChildNode(eye)
-            }
+        // Atmosphere halo.
+        let atmosphere = SCNNode(geometry: SCNSphere(radius: planetRadius + 0.7))
+        atmosphere.geometry?.firstMaterial?.diffuse.contents = NSColor.black
+        atmosphere.geometry?.firstMaterial?.emission.contents =
+            NSColor(red: 0.35, green: 0.55, blue: 1.0, alpha: 1)
+        atmosphere.geometry?.firstMaterial?.emission.intensity = 0.4
+        atmosphere.geometry?.firstMaterial?.transparency = 0.08
+        atmosphere.geometry?.firstMaterial?.writesToDepthBuffer = false
+        atmosphere.position.y = planetCenterY
+        root.addChildNode(atmosphere)
+
+        addDecorations(to: root)
+        if ship == .parked {
+            addLandingSite(to: root)
         }
-        root.addChildNode(body)
-
-        // Player-colored scarf.
-        let scarf = node(SCNCylinder(radius: 0.105, height: 0.04), color,
-                         emission: blend(color, 0.4, .black))
-        scarf.position.y = scarfHeight(race)
-        root.addChildNode(scarf)
-
-        addIdleBob(root, amplitude: 0.012, duration: 0.9)
         return root
     }
 
-    private static func scarfHeight(_ race: Race) -> CGFloat {
-        switch race {
-        case .bumpkin: 0.24
-        case .sage: 0.3
-        case .tincan: 0.26
-        case .ooze: 0.18
-        case .stiltling: 0.26
-        case .pouchie: 0.26
-        case .raptor: 0.26
-        case .finn: 0.24
+    public enum ShipPlacement { case parked, none }
+
+    /// Deterministic surface scatter: rocks, glow-crystals, alien flora
+    /// and craters in the ring around the farmland grid.
+    private static func addDecorations(to root: SCNNode) {
+        var seed: UInt64 = 0xBEE5
+        func rnd() -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int((seed >> 33) % 100)
         }
+        func ringPosition() -> (x: CGFloat, z: CGFloat) {
+            let radius = CGFloat(570 + rnd() % 480) / 100 // 5.7 ... 10.4
+            let angle = CGFloat(rnd() % 360) * .pi / 180
+            return (cos(angle) * radius, sin(angle) * radius)
+        }
+        let shipSpot = landingSitePosition
+
+        for _ in 0..<54 {
+            let pos = ringPosition()
+            // Keep the landing pad clear.
+            let dx = pos.x - shipSpot.x, dz = pos.z - shipSpot.z
+            if (dx * dx + dz * dz).squareRoot() < 2.0 { continue }
+            let y = surfaceY(x: pos.x, z: pos.z)
+            let kind = rnd() % 10
+
+            switch kind {
+            case 0...3: // rocks
+                let rock = node(SCNSphere(radius: 0.12 + CGFloat(rnd() % 20) / 100),
+                                NSColor(white: 0.32 + CGFloat(rnd() % 15) / 100, alpha: 1))
+                rock.scale = SCNVector3(1, 0.55 + CGFloat(rnd() % 4) / 10, 0.8 + CGFloat(rnd() % 4) / 10)
+                rock.position = SCNVector3(pos.x, y + 0.06, pos.z)
+                rock.eulerAngles.y = CGFloat(rnd() % 360) * .pi / 180
+                root.addChildNode(rock)
+            case 4...5: // glow crystals
+                let hue = rnd() % 2 == 0
+                    ? NSColor(red: 0.4, green: 0.9, blue: 1.0, alpha: 0.85)
+                    : NSColor(red: 0.8, green: 0.5, blue: 1.0, alpha: 0.85)
+                let crystal = node(SCNCone(topRadius: 0.01,
+                                           bottomRadius: 0.05 + CGFloat(rnd() % 4) / 100,
+                                           height: 0.3 + CGFloat(rnd() % 40) / 100), hue,
+                                   emission: hue)
+                crystal.geometry?.firstMaterial?.transparency = 0.85
+                crystal.position = SCNVector3(pos.x, y + 0.18, pos.z)
+                crystal.eulerAngles.z = CGFloat(rnd() % 30 - 15) * .pi / 180
+                root.addChildNode(crystal)
+            case 6...8: // alien flora: glowing mushrooms
+                let stem = node(SCNCylinder(radius: 0.025, height: 0.16 + CGFloat(rnd() % 10) / 100),
+                                NSColor(red: 0.85, green: 0.8, blue: 0.7, alpha: 1))
+                stem.position = SCNVector3(pos.x, y + 0.08, pos.z)
+                root.addChildNode(stem)
+                let capColor = rnd() % 2 == 0
+                    ? NSColor(red: 0.55, green: 0.95, blue: 0.55, alpha: 1)
+                    : NSColor(red: 1.0, green: 0.55, blue: 0.75, alpha: 1)
+                let cap = node(SCNCone(topRadius: 0.02, bottomRadius: 0.1, height: 0.08),
+                               capColor, emission: WorldKit.blend(capColor, 0.5, .black))
+                cap.position = SCNVector3(pos.x, y + 0.2, pos.z)
+                root.addChildNode(cap)
+            default: // crater
+                let crater = node(SCNCylinder(radius: 0.4 + CGFloat(rnd() % 50) / 100, height: 0.03),
+                                  NSColor(red: 0.22, green: 0.19, blue: 0.13, alpha: 1))
+                crater.geometry?.firstMaterial?.transparency = 0.75
+                crater.position = SCNVector3(pos.x, y + 0.015, pos.z)
+                root.addChildNode(crater)
+            }
+        }
+    }
+
+    /// Where the colony ship lands (and stays parked during the game).
+    static var landingSitePosition: SCNVector3 {
+        let x: CGFloat = 5.7, z: CGFloat = -4.1
+        return SCNVector3(x, surfaceY(x: x, z: z), z)
+    }
+
+    /// Landing pad + parked colony ship, southeast of Haven.
+    static func addLandingSite(to root: SCNNode) {
+        let spot = landingSitePosition
+
+        let pad = node(SCNCylinder(radius: 1.15, height: 0.06),
+                       NSColor(white: 0.28, alpha: 1))
+        pad.position = SCNVector3(spot.x, spot.y + 0.03, spot.z)
+        root.addChildNode(pad)
+
+        // Pad corner lights.
+        for i in 0..<4 {
+            let angle = CGFloat(i) * .pi / 2 + .pi / 4
+            let light = node(SCNSphere(radius: 0.045),
+                             NSColor(red: 1.0, green: 0.85, blue: 0.3, alpha: 1),
+                             emission: NSColor(red: 1.0, green: 0.75, blue: 0.2, alpha: 1))
+            light.position = SCNVector3(spot.x + cos(angle) * 1.05, spot.y + 0.12,
+                                        spot.z + sin(angle) * 1.05)
+            root.addChildNode(light)
+        }
+
+        let ship = Aliens.ship(landed: true)
+        ship.position = SCNVector3(spot.x, spot.y + 0.06, spot.z)
+        ship.eulerAngles.y = -2.3 // nose toward Haven
+        root.addChildNode(ship)
     }
 
     // MARK: Haven buildings
@@ -378,26 +324,36 @@ enum WorldKit {
         return buildings
     }
 
-    /// A little house: walls, pyramid roof (4-sided cone), door and sign.
+    /// A little cartoon house: fat walls, big overhanging roof, glowing
+    /// windows, door and a floating emoji sign.
     static func house(sign: String, roofColor: NSColor, width: CGFloat = 0.52) -> SCNNode {
         let root = SCNNode()
-        let walls = node(SCNBox(width: width, height: 0.4, length: width, chamferRadius: 0.02),
-                         NSColor(red: 0.88, green: 0.8, blue: 0.64, alpha: 1))
-        walls.position.y = 0.2
+        let walls = node(SCNBox(width: width, height: 0.42, length: width, chamferRadius: 0.04),
+                         NSColor(red: 0.93, green: 0.85, blue: 0.68, alpha: 1))
+        walls.position.y = 0.21
         root.addChildNode(walls)
 
-        let roofGeometry = SCNCone(topRadius: 0.015, bottomRadius: width * 0.78, height: 0.28)
+        let roofGeometry = SCNCone(topRadius: 0.02, bottomRadius: width * 1.02, height: 0.34)
         let roof = SCNNode(geometry: roofGeometry)
         roof.geometry?.firstMaterial = material(roofColor)
-        roof.position.y = 0.54
+        roof.position.y = 0.59
         root.addChildNode(roof)
 
-        let door = node(SCNPlane(width: 0.14, height: 0.22), NSColor(red: 0.35, green: 0.22, blue: 0.12, alpha: 1))
-        door.position = SCNVector3(0, 0.11, width / 2 + 0.005)
+        let door = node(SCNPlane(width: 0.15, height: 0.24), NSColor(red: 0.35, green: 0.22, blue: 0.12, alpha: 1))
+        door.position = SCNVector3(0, 0.12, width / 2 + 0.005)
         root.addChildNode(door)
 
+        // Glowing windows.
+        for side in [-1.0, 1.0] {
+            let window = node(SCNPlane(width: 0.1, height: 0.1),
+                              NSColor(red: 1.0, green: 0.85, blue: 0.4, alpha: 1),
+                              emission: NSColor(red: 0.9, green: 0.7, blue: 0.25, alpha: 1))
+            window.position = SCNVector3(side * width * 0.28, 0.26, width / 2 + 0.006)
+            root.addChildNode(window)
+        }
+
         let signSprite = labelSprite(sign)
-        signSprite.position = SCNVector3(0, 0.78, 0)
+        signSprite.position = SCNVector3(0, 0.92, 0)
         root.addChildNode(signSprite)
         return root
     }
@@ -423,14 +379,6 @@ enum WorldKit {
     }
 
     // MARK: Scene furniture
-
-    static func basePlate(columns: Int = MapGen.columns, rows: Int = MapGen.rows) -> SCNNode {
-        let plate = node(SCNBox(width: CGFloat(columns) + 0.8, height: 0.5,
-                                length: CGFloat(rows) + 0.8, chamferRadius: 0.12),
-                         NSColor(white: 0.14, alpha: 1))
-        plate.position.y = -0.32
-        return plate
-    }
 
     static func addLighting(to scene: SCNScene) {
         let ambient = SCNNode()

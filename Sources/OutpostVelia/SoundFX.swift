@@ -25,7 +25,7 @@ enum SoundFX {
     private static func wavData(name: String) -> Data? {
         var samples: [Float] = []
         switch name {
-        case "thud":     // land claimed
+        case "thud":     // land claimed / ship landing
             samples = tone(95, 0.14, decay: 2.5) + tone(70, 0.10, decay: 3)
         case "blip":     // bids / phase opens
             samples = tone(660, 0.06, type: .square)
@@ -39,6 +39,23 @@ enum SoundFX {
             samples = tone(523, 0.11) + tone(659, 0.11) + tone(784, 0.11) + tone(1047, 0.30)
         case "dirge":    // colony perished
             samples = sweep(220, 90, 0.9, type: .sine)
+        case "whoosh":   // ship descent
+            samples = sweep(300, 55, 1.3, type: .saw) + sweep(900, 200, 1.1, type: .sine)
+        case "hatch":    // ship door opens
+            samples = tone(440, 0.05, type: .square) + tone(660, 0.06, type: .square)
+                + tone(880, 0.09, type: .square)
+        case "chatter":  // alien blabber: a few random blips
+            var seed = UInt64(Date().timeIntervalSinceReferenceDate * 1000)
+            func blub() -> UInt64 {
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                return seed ^ (seed >> 33)
+            }
+            for _ in 0..<5 {
+                let freq = 300 + Double(blub() % 600)
+                let dur = 0.04 + Double(blub() % 40) / 1000
+                samples += tone(freq, dur, type: .square)
+                samples += [Float](repeating: 0, count: Int(44100 * 0.03))
+            }
         default:
             return nil
         }

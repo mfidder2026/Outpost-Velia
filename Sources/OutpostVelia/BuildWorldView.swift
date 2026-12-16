@@ -55,7 +55,7 @@ final class WorldController: NSObject {
     private var avatarNode: SCNNode?
     private var pendingCritter: SCNNode?
     private var buildings: [(id: String, position: SCNVector3)] = []
-    private var avatarPosition = SCNVector3(0, 0, 1.6)
+    private var avatarPosition = SCNVector3(0, WorldKit.surfaceY(x: 0, z: 1.6), 1.6)
     private var cameraSmooth = SCNVector3(0, 6, 8)
     private var lastSignature = ""
     private var lastProximity: WorldProximity = .none
@@ -100,7 +100,7 @@ final class WorldController: NSObject {
         self.scene = scene
         WorldKit.addStarfield(to: scene)
         WorldKit.addLighting(to: scene)
-        scene.rootNode.addChildNode(WorldKit.basePlate())
+        scene.rootNode.addChildNode(WorldKit.planetBody())
 
         // Plots.
         for plot in state.plots {
@@ -167,7 +167,9 @@ final class WorldController: NSObject {
                 avatarNode = avatar
             } else {
                 let angle = CGFloat(idleIndex) / CGFloat(max(1, state.players.count)) * .pi * 2
-                avatar.position = SCNVector3(cos(angle) * 1.5, 0, 1.7 + sin(angle) * 0.4)
+                let ix = cos(angle) * 1.5
+                let iz = 1.7 + sin(angle) * 0.4
+                avatar.position = SCNVector3(ix, WorldKit.surfaceY(x: ix, z: iz), iz)
                 idleIndex += 1
             }
             scene.rootNode.addChildNode(avatar)
@@ -236,6 +238,7 @@ final class WorldController: NSObject {
             avatarPosition.z += CGFloat(dz / length) * speed
             clampToPlate(&avatarPosition)
             pushOutOfBuildings(&avatarPosition)
+            avatarPosition.y = WorldKit.surfaceY(x: avatarPosition.x, z: avatarPosition.z)
             avatar.position = avatarPosition
             // Face the walking direction (models face +z).
             let targetYaw = atan2(CGFloat(dx), CGFloat(dz))
@@ -253,7 +256,7 @@ final class WorldController: NSObject {
 
         // Pending critter trails behind the avatar.
         if let pendingCritter {
-            let behind = SCNVector3(avatarPosition.x, 0.06, avatarPosition.z + 0.65)
+            let behind = SCNVector3(avatarPosition.x, avatarPosition.y + 0.06, avatarPosition.z + 0.65)
             pendingCritter.position = SCNVector3(
                 pendingCritter.position.x + (behind.x - pendingCritter.position.x) * 0.18,
                 pendingCritter.position.y + (behind.y - pendingCritter.position.y) * 0.18,
@@ -272,10 +275,14 @@ final class WorldController: NSObject {
     }
 
     private func clampToPlate(_ pos: inout SCNVector3) {
-        let maxX = CGFloat(MapGen.columns) / 2 - 0.4
-        let maxZ = CGFloat(MapGen.rows) / 2 - 0.4
-        pos.x = min(maxX, max(-maxX, pos.x))
-        pos.z = min(maxZ, max(-maxZ, pos.z))
+        // Circular walkable area just beyond the farmland grid.
+        let maxR: CGFloat = 5.4
+        let r = (pos.x * pos.x + pos.z * pos.z).squareRoot()
+        if r > maxR {
+            pos.x = pos.x / r * maxR
+            pos.z = pos.z / r * maxR
+        }
+        pos.y = WorldKit.surfaceY(x: pos.x, z: pos.z)
     }
 
     private func pushOutOfBuildings(_ pos: inout SCNVector3) {

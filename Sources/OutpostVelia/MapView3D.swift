@@ -59,7 +59,7 @@ struct MapView3D: NSViewRepresentable {
 
         WorldKit.addStarfield(to: scene)
         WorldKit.addLighting(to: scene)
-        scene.rootNode.addChildNode(WorldKit.basePlate())
+        scene.rootNode.addChildNode(WorldKit.planetBody())
 
         for plot in state.plots {
             let tile = WorldKit.tile(for: plot)
@@ -95,7 +95,10 @@ struct MapView3D: NSViewRepresentable {
         for (i, player) in humans.enumerated() {
             let avatar = WorldKit.avatar(race: player.race, playerID: player.id)
             let offset = CGFloat(i - (humans.count - 1) / 2) * 0.55
-            avatar.position = WorldKit.havenPosition + SCNVector3(offset, 0, 1.45)
+            let spot = WorldKit.havenPosition + SCNVector3(offset, 0, 1.45)
+            avatar.position = SCNVector3(spot.x,
+                                         WorldKit.surfaceY(x: spot.x, z: spot.z),
+                                         spot.z)
             scene.rootNode.addChildNode(avatar)
         }
 
