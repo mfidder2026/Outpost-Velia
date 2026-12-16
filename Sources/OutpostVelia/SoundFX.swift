@@ -85,7 +85,7 @@ enum SoundFX {
         }
     }
 
-    private static func makeWav(_ samples: [Float], rate: Double = 44100) -> Data {
+    static func makeWav(_ samples: [Float], rate: Double = 44100) -> Data {
         var data = Data()
         let pcm = samples.map { Int16(max(-1, min(1, Double($0))) * 32767) }
 

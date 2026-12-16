@@ -2,12 +2,12 @@ import AppKit
 
 /// Hotseat key mapping: up to four players share one keyboard.
 ///
-/// | Player | Move          | Fire/Confirm | Secondary/Pass | Ask ± |
-/// |--------|---------------|--------------|----------------|-------|
-/// | 1      | W A S D       | Space        | E              | Q / E |
-/// | 2      | ← ↑ ↓ →       | Return       | .              | , / . |
-/// | 3      | T F G H       | Y            | U              | —     |
-/// | 4      | I J K L       | O            | P              | —     |
+/// | Player | Move          | Fire/Confirm | Secondary        | Ask price −/+   |
+/// |--------|---------------|--------------|------------------|-----------------|
+/// | 1      | WASD (or ←↑↓→ when solo) | Space (or Return when solo) | E | Q / E |
+/// | 2      | ← ↑ ↓ →       | Return       | .                | , / . |
+/// | 3      | T F G H       | Y            | U                | —     |
+/// | 4      | I J K L       | O            | P                | —     |
 enum KeyAction: Equatable {
     case up, down, left, right
     case fire, secondary
@@ -35,7 +35,7 @@ enum KeyRouter {
     /// Map a key down event to a player action, given the number of humans.
     static func stroke(for event: NSEvent, humanCount: Int) -> KeyStroke? {
         let code = event.keyCode
-        // Player 1 — WASD + Space + E/Q.
+        // Player 1 — WASD + Space + E/Q. Playing solo? Arrows & Return join in.
         if humanCount > 0 {
             switch code {
             case w: return KeyStroke(player: 0, action: .up)
@@ -45,7 +45,17 @@ enum KeyRouter {
             case space: return KeyStroke(player: 0, action: .fire)
             case e: return KeyStroke(player: 0, action: .secondary)
             case q: return KeyStroke(player: 0, action: .askDown)
-            default: break
+            default:
+                if humanCount == 1 {
+                    switch code {
+                    case upArrow: return KeyStroke(player: 0, action: .up)
+                    case downArrow: return KeyStroke(player: 0, action: .down)
+                    case leftArrow: return KeyStroke(player: 0, action: .left)
+                    case rightArrow: return KeyStroke(player: 0, action: .right)
+                    case returnKey: return KeyStroke(player: 0, action: .fire)
+                    default: break
+                    }
+                }
             }
         }
         // Player 2 — arrows + Return + . / ,
@@ -59,9 +69,6 @@ enum KeyRouter {
             case period: return KeyStroke(player: 1, action: .secondary)
             case comma: return KeyStroke(player: 1, action: .askDown)
             default: break
-            }
-            if event.modifierFlags.contains(.shift) && code == period {
-                return KeyStroke(player: 1, action: .askUp)
             }
         }
         // Player 3 — TFGH + Y + U.

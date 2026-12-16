@@ -8,11 +8,11 @@ import GameCore
 @MainActor
 final class GameViewModel: ObservableObject {
 
-    enum Screen: Equatable { case menu, setup, game }
+    enum Screen: Equatable { case intro, menu, setup, game }
 
     // MARK: Published state
 
-    @Published var screen: Screen = .menu
+    @Published var screen: Screen = .intro
     @Published var state: GameState?
     @Published var toast: String?
 
@@ -27,6 +27,10 @@ final class GameViewModel: ObservableObject {
     @Published var selectedPlot: Int?
     @Published var buildSheet: BuildSheet?
     @Published var lastBuildTurn: Int?
+    @Published var worldProximity: WorldProximity = .none
+    @Published var pressedActions: Set<KeyAction> = []
+    @Published var showHelp = false
+    @Published var isMuted = false
 
     // Market phase UI
     @Published var roleCursor: [Int: MarketState.Role] = [:]
@@ -45,6 +49,15 @@ final class GameViewModel: ObservableObject {
             case .saloon: "saloon"
             }
         }
+        init?(buildingID: String) {
+            switch buildingID {
+            case "corral": self = .corral
+            case "survey": self = .survey
+            case "deed": self = .deed
+            case "saloon": self = .saloon
+            default: return nil
+            }
+        }
     }
 
     struct CollusionOffer: Identifiable, Equatable {
@@ -60,6 +73,7 @@ final class GameViewModel: ObservableObject {
     private var timer: Timer?
     private var toastExpiry: Date?
     private var eventMonitor: Any?
+    private var keyUpMonitor: Any?
     private var lastPhase: Phase?
     private var lastTradeCount = -1
     private var lastTradeResource: Resource?
@@ -78,10 +92,28 @@ final class GameViewModel: ObservableObject {
                 return nil // consumed
             }
         }
+        keyUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyUp) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, let s = self.state else { return event }
+                let humans = s.players.filter { !$0.isAI }
+                guard !humans.isEmpty,
+                      let stroke = KeyRouter.stroke(for: event, humanCount: humans.count) else {
+                    return event
+                }
+                switch stroke.action {
+                case .up, .down, .left, .right:
+                    self.pressedActions.remove(stroke.action)
+                default:
+                    break
+                }
+                return event
+            }
+        }
     }
 
     deinit {
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+        if let keyUpMonitor { NSEvent.removeMonitor(keyUpMonitor) }
         timer?.invalidate()
     }
 
@@ -98,6 +130,7 @@ final class GameViewModel: ObservableObject {
                           aiDifficulty: aiDifficulty, seed: seed)
         resetPhaseUI()
         screen = .game
+        MusicEngine.play(.theme)
         showToast("Round 1 — claim your land!")
     }
 
@@ -112,6 +145,9 @@ final class GameViewModel: ObservableObject {
         lastPhase = nil
         lastTradeCount = -1
         lastTradeResource = nil
+        worldProximity = .none
+        pressedActions = []
+        showHelp = false
     }
 
     // MARK: Clock
@@ -163,19 +199,26 @@ final class GameViewModel: ObservableObject {
         }
     }
 
-    /// Plays synthesized jingles on phase transitions and trades.
+    /// Plays synthesized jingles on phase transitions and trades, and
+    /// switches the background music per phase.
     private func detectAudioCues(_ s: GameState) {
         if s.phase != lastPhase {
             lastPhase = s.phase
             switch s.phase {
+            case .landClaim, .landAuction, .build:
+                MusicEngine.play(.theme)
             case .harvest:
+                MusicEngine.play(.theme)
                 if s.lastHarvest?.globalEvent != nil { SoundFX.play("alarm") }
                 else { SoundFX.play("blip") }
             case .market:
                 SoundFX.play("blip")
+                MusicEngine.play(.market)
             case .ledger:
                 SoundFX.play("chime")
+                MusicEngine.play(.theme)
             case .gameOver:
+                MusicEngine.stop()
                 if s.ending?.collapsed == true { SoundFX.play("dirge") }
                 else { SoundFX.play("fanfare") }
             default:
@@ -228,6 +271,8 @@ final class GameViewModel: ObservableObject {
                 lastBuildTurn = pid
                 selectedPlot = nil
                 buildSheet = nil
+                pressedActions = []
+                worldProximity = .none
                 townFigure[pid] = TownLayout.startCell(for: pid)
             }
         case .market:
@@ -246,13 +291,25 @@ final class GameViewModel: ObservableObject {
     // MARK: Input routing
 
     private func routeKey(_ event: NSEvent) -> Bool {
+        // Global keys: Esc closes overlays, M toggles music.
+        if event.keyCode == 53 { // Esc
+            if buildSheet != nil { buildSheet = nil; return true }
+            if collusion != nil { collusion = nil; return true }
+            if showHelp { showHelp = false; return true }
+        }
+        if event.keyCode == 46 { // M
+            isMuted.toggle()
+            MusicEngine.setMuted(isMuted)
+            showToast(isMuted ? "Music off" : "Music on")
+            return true
+        }
+
         guard let s = state else { return false }
         let humans = s.players.filter { !$0.isAI }
         guard !humans.isEmpty else { return false }
         guard let stroke = KeyRouter.stroke(for: event, humanCount: humans.count) else {
             return false
         }
-        // Only the player whose turn it is may act (outside the market).
         let pid = stroke.player
         guard pid < humans.count else { return false }
         let playerID = humans[pid].id
@@ -278,7 +335,7 @@ final class GameViewModel: ObservableObject {
             if stroke.action == .secondary { mutable.passAuction(playerID: playerID) }
             state = mutable
         case .build:
-            handleBuildKey(playerID: playerID, action: stroke.action)
+            handleBuildKey(strokePlayer: pid, playerID: playerID, action: stroke.action)
         case .market:
             handleMarketKey(playerID: playerID, action: stroke.action)
         default:
@@ -287,25 +344,45 @@ final class GameViewModel: ObservableObject {
         return true
     }
 
-    private func handleBuildKey(playerID: Int, action: KeyAction) {
+    private func handleBuildKey(strokePlayer: Int, playerID: Int, action: KeyAction) {
         guard let s = state, s.build?.turn?.playerID == playerID else { return }
         switch action {
         case .fire:
-            if buildSheet != nil { return } // sheets are confirmed with the mouse
-            // Interact with the building under the figure.
-            if let cell = townFigure[playerID],
-               let building = TownLayout.building(at: cell) {
-                buildSheet = building.sheet
-                return
-            }
-            // Otherwise: interact with the selected plot.
-            interactWithSelectedPlot(playerID: playerID)
+            if buildSheet != nil { return } // sheets close with Esc or their button
+            interact()
         case .secondary:
             cycleSelectedPlot(playerID: playerID)
         case .up, .down, .left, .right:
-            moveTownFigure(playerID: playerID, action: action)
+            // Continuous 3D walking — only the player whose turn it is moves.
+            let humans = s.players.filter { !$0.isAI }
+            guard let index = humans.firstIndex(where: { $0.id == playerID }),
+                  strokePlayer == index else { return }
+            pressedActions.insert(action)
         case .askUp, .askDown:
             break
+        }
+    }
+
+    /// Space/Fire in the 3D build world: enter buildings, install critters,
+    /// catch the Grummle — whatever the avatar is standing next to.
+    func interact() {
+        guard let s = state, let turn = s.build?.turn,
+              !s.players[turn.playerID].isAI else { return }
+        let pid = turn.playerID
+        switch worldProximity {
+        case .none:
+            interactWithSelectedPlot(playerID: pid)
+        case .building(let id):
+            if let sheet = BuildSheet(buildingID: id) {
+                buildSheet = sheet
+                SoundFX.play("blip")
+            }
+        case .plot(let plotID, _):
+            selectedPlot = plotID
+            interactWithSelectedPlot(playerID: pid)
+        case .grummle(let plotID):
+            selectedPlot = plotID
+            interactWithSelectedPlot(playerID: pid)
         }
     }
 
@@ -437,17 +514,17 @@ final class GameViewModel: ObservableObject {
             case .down: s.moveFigure(playerID: playerID, dx: 0, dy: -step)
             case .left: s.moveFigure(playerID: playerID, dx: -step, dy: 0)
             case .right: s.moveFigure(playerID: playerID, dx: step, dy: 0)
+            case .secondary, .askUp:
+                if m.roles[playerID] == .sell {
+                    let ask = (m.asks[playerID] ?? m.currentPrice) + 5
+                    s.setAsk(playerID: playerID, price: ask)
+                }
             case .askDown:
                 if m.roles[playerID] == .sell {
                     let ask = (m.asks[playerID] ?? m.currentPrice) - 5
                     s.setAsk(playerID: playerID, price: max(1, ask))
                 }
-            case .askUp:
-                if m.roles[playerID] == .sell {
-                    let ask = (m.asks[playerID] ?? m.currentPrice) + 5
-                    s.setAsk(playerID: playerID, price: ask)
-                }
-            case .fire, .secondary:
+            case .fire:
                 detectCollusion(playerID: playerID)
             }
         case .done:
@@ -535,6 +612,7 @@ final class GameViewModel: ObservableObject {
         state = nil
         screen = .menu
         resetPhaseUI()
+        MusicEngine.play(.theme)
     }
 
     // MARK: Save / load

@@ -1,18 +1,31 @@
 import SwiftUI
 import GameCore
 
-/// Root view: menu → setup → game (phase-driven screens).
+/// Root view: intro → menu → setup → game (phase-driven screens).
 struct GameView: View {
     @ObservedObject var viewModel: GameViewModel
 
     var body: some View {
-        switch viewModel.screen {
-        case .menu:
-            MenuView(viewModel: viewModel)
-        case .setup:
-            SetupView(viewModel: viewModel)
-        case .game:
-            GameScreen(viewModel: viewModel)
+        ZStack {
+            switch viewModel.screen {
+            case .intro:
+                IntroView {
+                    withAnimation(.easeInOut(duration: 0.5)) {
+                        viewModel.screen = .menu
+                    }
+                    MusicEngine.play(.theme)
+                }
+            case .menu:
+                MenuView(viewModel: viewModel)
+            case .setup:
+                SetupView(viewModel: viewModel)
+            case .game:
+                GameScreen(viewModel: viewModel)
+            }
+
+            if viewModel.showHelp {
+                HelpOverlay { viewModel.showHelp = false }
+            }
         }
     }
 }
@@ -70,13 +83,17 @@ struct GameScreen: View {
 
     @ViewBuilder
     private func claimHUD(_ state: GameState) -> some View {
-        VStack {
-            topBar(state)
-            Spacer()
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            VStack {
+                topBar(state)
+                Spacer()
+            }
             if let lc = state.landClaim {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("🏞 LAND CLAIM — \(lc.distributionsLeft) plot(s) to give away")
-                        .font(.system(size: 14, weight: .bold, design: .monospaced))
+                // Objective card (left).
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("🎯 LAND CLAIM — \(lc.distributionsLeft) plot(s) to give away")
+                        .font(.system(size: 13, weight: .bold, design: .monospaced))
                         .foregroundStyle(Color(red: 0.95, green: 0.85, blue: 0.55))
                     ForEach(state.players) { player in
                         HStack(spacing: 6) {
@@ -88,16 +105,39 @@ struct GameScreen: View {
                                 .foregroundStyle(lc.claimedBy.contains(player.id) ? .green : .secondary)
                         }
                     }
-                    Text("Fire (Space / Return) when the yellow frame is on a plot you want")
+                    Text("Press SPACE when the yellow frame\nis on a plot you want")
                         .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.white.opacity(0.7))
                         .padding(.top, 2)
                 }
                 .padding(12)
-                .background(Color.black.opacity(0.65))
+                .background(Color.black.opacity(0.72))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
-                .padding(16)
-                Spacer()
+                .padding(.leading, 14)
+                .padding(.top, 64)
+
+                // Quick guide (right).
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("QUICK GUIDE")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Text("🌊 river → 🌾 grain (best)")
+                    Text("⛰️ mountain → ⛏️ ferrite")
+                    Text("🌿 plains → ⚡ voltite")
+                    if state.mode.hasLumite {
+                        Text("💎 lumite hides here — survey!")
+                    }
+                    Text("same crop next to each other: +1")
+                    Text("3/6/9 plots of one crop: +1 more")
+                }
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.85))
+                .padding(10)
+                .background(Color.black.opacity(0.6))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.trailing, 14)
+                .padding(.top, 64)
             }
         }
     }
@@ -106,18 +146,24 @@ struct GameScreen: View {
 
     @ViewBuilder
     private func auctionHUD(_ state: GameState) -> some View {
-        VStack {
-            topBar(state)
-            Spacer()
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            VStack {
+                topBar(state)
+                Spacer()
+            }
             if let au = state.auction, let current = au.current {
                 let plot = state.plots[current]
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("🔨 LAND AUCTION — plot \(current) (\(plot.terrain.displayName), \(plot.row),\(plot.col))")
-                        .font(.system(size: 14, weight: .bold, design: .monospaced))
+                    Text("🔨 LAND AUCTION")
+                        .font(.system(size: 13, weight: .bold, design: .monospaced))
                         .foregroundStyle(Color(red: 0.95, green: 0.85, blue: 0.55))
+                    Text("plot \(current) · \(plot.terrain.displayName) (\(plot.row),\(plot.col))")
+                        .font(.system(size: 11, design: .monospaced))
                     Text("Bid: $\(au.currentBid)" +
-                         (au.highestBidder.map { "  (highest: \($0 == -1 ? "" : state.players[$0].name))" } ?? ""))
-                        .font(.system(size: 13, design: .monospaced))
+                         (au.highestBidder.map { " — highest: \(state.players[$0].name)" } ?? ""))
+                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Capsule().fill(Color.white.opacity(0.15))
@@ -137,15 +183,16 @@ struct GameScreen: View {
                                 .foregroundStyle(au.highestBidder == player.id ? .green : .secondary)
                         }
                     }
-                    Text("Fire = bid +$\(Rules.auctionStep) · Secondary (E / .) = pass · \(au.queue.count) more plot(s) after this")
+                    Text("SPACE = bid +$\(Rules.auctionStep) · E = pass\n\(au.queue.count) plot(s) left in this auction")
                         .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.white.opacity(0.7))
+                        .padding(.top, 2)
                 }
                 .padding(12)
-                .background(Color.black.opacity(0.7))
+                .background(Color.black.opacity(0.75))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
-                .padding(16)
-                Spacer()
+                .padding(.leading, 14)
+                .padding(.top, 64)
             }
         }
     }
@@ -162,6 +209,13 @@ struct GameScreen: View {
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(.secondary)
             Spacer()
+            Button(viewModel.isMuted ? "🔇" : "🔊") {
+                viewModel.isMuted.toggle()
+                MusicEngine.setMuted(viewModel.isMuted)
+            }
+            .font(.system(size: 12))
+            Button("❓") { viewModel.showHelp = true }
+                .font(.system(size: 12))
             Button("Save") { viewModel.saveGame() }
                 .font(.system(size: 10, design: .monospaced))
             Button("Menu") { viewModel.backToMenu() }

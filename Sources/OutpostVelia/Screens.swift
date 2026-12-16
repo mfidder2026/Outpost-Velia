@@ -1,11 +1,12 @@
 import SwiftUI
+import AppKit
+import SceneKit
 import GameCore
 
 // MARK: - Menu
 
 struct MenuView: View {
     @ObservedObject var viewModel: GameViewModel
-    @State private var showHelp = false
 
     var body: some View {
         ZStack {
@@ -46,7 +47,7 @@ struct MenuView: View {
                         viewModel.loadGame()
                     }
                     MenuButton(title: "How to Play", systemImage: "questionmark.circle") {
-                        showHelp = true
+                        viewModel.showHelp = true
                     }
                     MenuButton(title: "Quit", systemImage: "power") {
                         NSApp.terminate(nil)
@@ -59,17 +60,18 @@ struct MenuView: View {
                     .foregroundStyle(Color.white.opacity(0.3))
                     .padding(.bottom, 16)
             }
-
-            if showHelp {
-                helpOverlay
-            }
         }
     }
+}
 
-    private var helpOverlay: some View {
+/// Full-screen how-to-play overlay, available from menu and in game (❓ or Esc).
+struct HelpOverlay: View {
+    var onClose: () -> Void
+
+    var body: some View {
         ZStack {
             Color.black.opacity(0.8).ignoresSafeArea()
-                .onTapGesture { showHelp = false }
+                .onTapGesture { onClose() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("HOW TO PLAY")
@@ -77,10 +79,10 @@ struct MenuView: View {
                         .foregroundStyle(Color(red: 0.95, green: 0.85, blue: 0.55))
                     Group {
                         Text("Goal: end the game richest — but keep the whole colony alive, or everyone loses.")
-                        Text("Each round: ① LAND CLAIM — a frame sweeps the 44 plots; hit Fire when it's on a plot you want. ② LAND AUCTIONS — bid or pass. ③ BUILD — walk around Haven: buy & equip H.A.U.L.E.R.s at the Corral, install them on your plots, survey for lumite, list land, catch the Grummle, or drink at the Saloon to end your turn early. ④ HARVEST — your haulers produce; hungry settlers (low grain) get less build time; every non-voltite hauler eats 1 voltite or it stalls. ⑤ MARKET — pick Buy/Sell/Skip, then walk your figure into another figure to trade at their price. The Depot 🏪 always trades inside its price band. Two humans touching + firing together = private deal 🤝.")
-                        Text("Resources: 🌾 Grain (eat it, or lose time) · ⚡ Voltite (powers haulers) · ⛏️ Ferrite (mined metal; the Depot needs it to build haulers — hoard it and prices explode) · 💎 Lumite (tournament only; hidden seams, export gold).")
-                        Text("Production grows when the same resource sits next to itself (+1) and when you run 3/6/9… plots of one crop (+1 each set).")
-                        Text("Controls — P1: WASD + Space (fire) + E (pass/secondary), Q/E price. P2: arrows + Return, . / , · P3: TFGH + Y, U · P4: IJKL + O, P. Mouse works everywhere too.")
+                        Text("Each round: ① LAND CLAIM — a frame sweeps the 44 plots; press SPACE when it's on a plot you want. ② LAND AUCTIONS — SPACE bids +$25, E passes. ③ BUILD — walk your settler through 3D Haven (WASD/arrows): buy & equip critter haulers at the Corral 🦾, carry one to an empty plot and press SPACE to install it; Survey 🔭 finds hidden lumite, Deeds 📜 lists land for auction, the Saloon 🍺 ends your turn early with drink money, and a Grummle 👾 on the mountains pays a bounty. Grain decides how much time you get. ④ HARVEST — same-resource neighbours give +1; 3/6/9 plots of one crop give +1; every non-volt hauler eats 1 Voltite or stalls. ⑤ MARKET — pick Buy/Sell/Skip, then walk your figure into another to trade at their price; sellers nudge the price with Q/E (P1) or ,/. (P2). The Depot 🏪 always trades inside its band. Two humans touching + both pressing Fire = private deal 🤝.")
+                        Text("Resources: 🌾 Grain (eat it or lose time) · ⚡ Voltite (powers haulers) · ⛏️ Ferrite (the Depot needs it to build critters at $100 — starve it and prices hit $1000) · 💎 Lumite (tournament only, export gold).")
+                        Text("The leader is never lucky and the last placer is never doomed — the colony balances itself. Squeeze rivals with shortages; monopolies pay best.")
+                        Text("Controls — P1: WASD or arrows (solo) + Space + E, Q/E ask price · P2: arrows + Return, . / , · P3: TFGH + Y, U · P4: IJKL + O, P · M: music · Esc: close panels. Mouse works everywhere too.")
                     }
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.85))
@@ -92,12 +94,15 @@ struct MenuView: View {
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.2), lineWidth: 1))
             .frame(maxWidth: 720, maxHeight: 560)
-            Button("Close", action: { showHelp = false })
-                .font(.system(size: 12, design: .monospaced))
-                .padding(8)
-                .background(Color.white.opacity(0.1))
-                .clipShape(Capsule())
-                .offset(y: 300)
+            VStack {
+                Spacer()
+                Button("Close (Esc)", action: onClose)
+                    .font(.system(size: 12, design: .monospaced))
+                    .padding(8)
+                    .background(Color.white.opacity(0.1))
+                    .clipShape(Capsule())
+                    .padding(.bottom, 24)
+            }
         }
     }
 }
@@ -184,32 +189,42 @@ struct SetupView: View {
                     .font(.system(size: 14, design: .monospaced))
 
                     ForEach(0..<viewModel.humanCount, id: \.self) { index in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Circle().fill(ColorView.color(for: index)).frame(width: 12, height: 12)
-                                Text("Player \(index + 1)").fontWeight(.bold)
-                                Spacer()
-                            }
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 6) {
-                                ForEach(Race.allCases, id: \.self) { race in
-                                    Button {
-                                        viewModel.humanRaces[index] = race
-                                    } label: {
-                                        Text(race.displayName)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 6)
-                                            .background(viewModel.humanRaces[index] == race
-                                                        ? Color.white.opacity(0.18) : Color.white.opacity(0.05))
-                                            .foregroundStyle(.white)
-                                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                                    }
-                                    .buttonStyle(.plain)
+                        HStack(alignment: .top, spacing: 12) {
+                            AvatarPreviewView(race: viewModel.humanRaces[index],
+                                              playerID: index)
+                                .frame(width: 110, height: 110)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10)
+                                    .stroke(Color.white.opacity(0.15), lineWidth: 1))
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Circle().fill(ColorView.color(for: index)).frame(width: 12, height: 12)
+                                    Text("Player \(index + 1) — \(viewModel.humanRaces[index].displayName)")
+                                        .fontWeight(.bold)
+                                        .font(.system(size: 13, design: .monospaced))
+                                    Spacer()
                                 }
+                                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 6) {
+                                    ForEach(Race.allCases, id: \.self) { race in
+                                        Button {
+                                            viewModel.humanRaces[index] = race
+                                        } label: {
+                                            Text(race.displayName)
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 6)
+                                                .background(viewModel.humanRaces[index] == race
+                                                            ? Color.white.opacity(0.18) : Color.white.opacity(0.05))
+                                                .foregroundStyle(.white)
+                                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                Text(viewModel.humanRaces[index].blurb)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.secondary)
                             }
-                            Text(viewModel.humanRaces[index].blurb)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.secondary)
                         }
                         .padding(10)
                         .background(Color.white.opacity(0.04))
@@ -251,6 +266,44 @@ enum ColorView {
         let colors: [NSColor] = MapView3D.playerColors
         let ns = colors[min(player, colors.count - 1)]
         return Color(ns)
+    }
+}
+
+/// Spinning 3D portrait of the chosen race, built from the same procedural
+/// avatar models you play with in game.
+struct AvatarPreviewView: NSViewRepresentable {
+    let race: Race
+    let playerID: Int
+
+    func makeNSView(context: Context) -> SCNView {
+        let view = SCNView()
+        view.backgroundColor = NSColor(red: 0.07, green: 0.06, blue: 0.12, alpha: 1)
+        view.antialiasingMode = .multisampling4X
+        configure(view)
+        return view
+    }
+
+    func updateNSView(_ nsView: SCNView, context: Context) {
+        configure(nsView)
+    }
+
+    private func configure(_ view: SCNView) {
+        let scene = SCNScene()
+        scene.background.contents = NSColor(red: 0.07, green: 0.06, blue: 0.12, alpha: 1)
+        WorldKit.addLighting(to: scene)
+
+        let avatar = WorldKit.avatar(race: race, playerID: playerID)
+        avatar.runAction(SCNAction.repeatForever(
+            SCNAction.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 7)))
+        scene.rootNode.addChildNode(avatar)
+
+        let camera = SCNNode()
+        camera.camera = SCNCamera()
+        camera.position = SCNVector3(0, 0.55, 1.15)
+        camera.look(at: SCNVector3(0, 0.25, 0))
+        scene.rootNode.addChildNode(camera)
+
+        view.scene = scene
     }
 }
 

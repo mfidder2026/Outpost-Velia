@@ -15,7 +15,21 @@ loses.
 
 ## Status
 
-**Release 1.0 — complete.** All milestones done:
+**Release 1.1 — "the fun pass".** All milestones done, plus a major
+presentation upgrade:
+
+- Animated intro sequence (starfield → planet Velia rises → colony ship
+  lands → title), procedural chiptune soundtrack & SFX (zero audio
+  assets), 3D race avatars with spinning previews in setup
+- **Walkable 3D Haven**: the build phase is now one continuous 3D
+  diorama — stroll your settler through town, enter the Corral/Survey/
+  Deeds/Saloon by proximity, and carry your critter hauler ("ezeltje")
+  to the plot of your choice
+- Guidance everywhere: objective cards, quick guides, context prompts,
+  How-to-Play in game (❓), arrow keys work for solo players
+- HUD moved out of the middle of the map; toasts and log tucked away
+
+Milestone history:
 
 - **M0** project scaffold + first 3D diorama
 - **M1** deterministic rules engine (`GameCore`) + unit tests
@@ -77,13 +91,14 @@ You can also open `Package.swift` directly in Xcode and press ⌘R.
 
 | Player | Move | Fire / confirm | Secondary / pass | Ask price −/+ |
 |--------|------|----------------|------------------|---------------|
-| 1 | `W A S D` | `Space` | `E` | `Q` / `E` |
-| 2 | `← ↑ ↓ →` | `Return` | `.` | `,` / `.`+Shift |
+| 1 | `W A S D` (or arrows when playing solo) | `Space` (or `Return` when solo) | `E` | `Q` / `E` |
+| 2 | `← ↑ ↓ →` | `Return` | `.` | `,` / `.` |
 | 3 | `T F G H` | `Y` | `U` | — |
 | 4 | `I J K L` | `O` | `P` | — |
 
-Mouse/tap works everywhere too (menus, buildings, plots, role picking,
-deals).
+`M` toggles the (procedurally synthesized!) chiptune soundtrack, `Esc`
+closes panels, `❓` opens the rules anywhere. Mouse/tap works everywhere
+too (menus, buildings, plots, role picking, deals).
 
 ## Project layout
 
