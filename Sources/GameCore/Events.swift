@@ -18,228 +18,191 @@ public struct GlobalEventSpec: Sendable {
     public var maxOccurrences: Int  // per game
     public var title: String
     public var text: String
+    public var effect: String
+}
+
+/// Something that happens to one settler as their turn begins.
+public struct Mail: Sendable {
+    public var id: String
+    public var positive: Bool
+    public var text: String
+    public var effect: String
 }
 
 public enum EventTable {
 
     public static let globalSpecs: [GlobalEventSpec] = [
-        .init(event: .tremors, chance: 15, maxOccurrences: 3,
-              title: "Tremors",
-              text: "The ground heaves! All mining haulers produce only half this round."),
-        .init(event: .locustSwarm, chance: 15, maxOccurrences: 3,
-              title: "Locust Swarm",
-              text: "A starving swarm hits the leading farms — food output suffers."),
-        .init(event: .solarFlare, chance: 15, maxOccurrences: 3,
-              title: "Solar Flare",
-              text: "Charged particles supercharge every voltite collector on Velia."),
-        .init(event: .causticShowers, chance: 15, maxOccurrences: 3,
-              title: "Caustic Showers",
-              text: "Rain feeds the crops but corrodes the collectors: grain up, voltite down."),
-        .init(event: .depotFire, chance: 10, maxOccurrences: 2,
-              title: "Depot Fire",
-              text: "Fire gutters the Depot! Its stock is ash and it cannot sell anything this round."),
-        .init(event: .meteorImpact, chance: 10, maxOccurrences: 2,
-              title: "Meteor Impact",
-              text: "A meteor flattens a hauler — and leaves a glittering lumite seam behind."),
-        .init(event: .gammaBurst, chance: 10, maxOccurrences: 2,
-              title: "Gamma Burst",
-              text: "A radiation spike drives one middle-ranked hauler insane. It walks into the wilds."),
-        .init(event: .raiderShip, chance: 10, maxOccurrences: 2,
-              title: "Raider Ship",
-              text: "Raiders strip every last crate of valuable cargo from the colony!"),
+        .init(event: .tremors, chance: 11, maxOccurrences: 2, title: "Velia Rolls Over",
+              text: "The whole planet shifts in its sleep. Drills everywhere jump out of their holes.",
+              effect: "Mining yields are halved"),
+        .init(event: .locustSwarm, chance: 11, maxOccurrences: 2, title: "Snackwings!",
+              text: "A cloud of tiny winged gourmets descends on the best-looking farms.",
+              effect: "The leader's Grain is at risk"),
+        .init(event: .solarFlare, chance: 11, maxOccurrences: 2, title: "Double Sunrise",
+              text: "The sun does an encore. Every solar sail on the planet is glowing.",
+              effect: "+1 Voltite per collector"),
+        .init(event: .causticShowers, chance: 11, maxOccurrences: 2, title: "Lemonade Rain",
+              text: "Warm, yellow and slightly fizzy. Crops adore it. Electronics do not.",
+              effect: "+1 Grain per farm, half Voltite"),
+        .init(event: .depotFire, chance: 7, maxOccurrences: 1, title: "Fire at the Depot",
+              text: "Somebody stacked the fireworks next to the toaster. The shelves are empty.",
+              effect: "The Depot has nothing to sell"),
+        .init(event: .meteorImpact, chance: 9, maxOccurrences: 2, title: "Incoming!",
+              text: "A falling star lands exactly where a hauler was standing.",
+              effect: "One hauler lost"),
+        .init(event: .gammaBurst, chance: 9, maxOccurrences: 2, title: "Hauler on the Loose",
+              text: "One hauler has read a pamphlet about freedom and walked into the sunset.",
+              effect: "One hauler lost"),
+        .init(event: .raiderShip, chance: 7, maxOccurrences: 1, title: "The Magpie Fleet",
+              text: "Raiders with excellent manners and no morals vacuum up anything shiny.",
+              effect: "All shiny cargo stolen"),
     ]
 
+    public static func spec(_ event: GlobalEvent) -> GlobalEventSpec {
+        globalSpecs.first { $0.event == event }!
+    }
+
     public static func rollGlobalEvent(state: inout GameState, rng: inout RNG) -> GlobalEvent? {
-        var rolled: GlobalEvent?
         for spec in rng.shuffled(globalSpecs) {
             let used = state.eventCounts[spec.event.rawValue, default: 0]
             if used < spec.maxOccurrences && rng.chance(spec.chance) {
-                rolled = spec.event
-                break
+                state.eventCounts[spec.event.rawValue, default: 0] += 1
+                return spec.event
             }
         }
-        if let rolled {
-            state.eventCounts[rolled.rawValue, default: 0] += 1
-        }
-        return rolled
+        return nil
     }
 
-    public static func applyGlobal(_ event: GlobalEvent, to state: inout GameState, rng: inout RNG) {
+    /// Applies the lasting part of an event; returns the plot it struck.
+    public static func applyGlobal(_ event: GlobalEvent, to state: inout GameState, rng: inout RNG) -> Int? {
         switch event {
         case .tremors, .solarFlare, .causticShowers, .locustSwarm:
-            break // handled inside harvest resolution
+            return nil // handled inside harvest resolution
 
         case .depotFire:
             state.depotStock = [.grain: 0, .voltite: 0, .ferrite: 0, .lumite: 0]
             state.depotFireRound = state.round
+            return nil
 
         case .meteorImpact:
             let installed = state.plots.filter { $0.hauler != nil }
-            if !installed.isEmpty {
-                let victim = installed[rng.next(int: installed.count)]
-                state.plots[victim.id].hauler = nil
+            guard !installed.isEmpty else { return nil }
+            let victim = installed[rng.next(int: installed.count)]
+            state.plots[victim.id].hauler = nil
+            if victim.terrain != .river {
                 state.plots[victim.id].lumiteQuality = 3
                 state.plots[victim.id].surveyed = true
             }
+            return victim.id
 
         case .gammaBurst:
-            let ranked = state.players.sorted {
-                ($0.money + $0.stock.values.reduce(0, +)) > ($1.money + $1.stock.values.reduce(0, +))
-            }
-            let middle = Array(ranked.dropFirst().prefix(2)) // ranks 2 and 3
-            if !middle.isEmpty {
-                let target = middle[rng.next(int: middle.count)]
-                let haulers = state.plots.filter { $0.owner == target.id && $0.hauler != nil }
-                if !haulers.isEmpty {
-                    let runaway = haulers[rng.next(int: haulers.count)]
-                    state.plots[runaway.id].hauler = nil
-                }
-            }
+            let middle = Array(state.ranking().dropFirst().prefix(2)) // ranks 2 and 3
+            guard !middle.isEmpty else { return nil }
+            let target = middle[rng.next(int: middle.count)]
+            let haulers = state.plots.filter { $0.owner == target && $0.hauler != nil }
+            guard !haulers.isEmpty else { return nil }
+            let runaway = haulers[rng.next(int: haulers.count)]
+            state.plots[runaway.id].hauler = nil
+            return runaway.id
 
         case .raiderShip:
             let stolen: Resource = state.mode.pirateTargetsLumite ? .lumite : .ferrite
-            for i in state.players.indices {
-                state.players[i].stock[stolen] = 0
-            }
+            for i in state.players.indices { state.players[i].stock[stolen] = 0 }
             state.depotStock[stolen] = 0
+            return nil
         }
     }
 
-    /// True when `playerID` currently holds the highest wealth.
-    public static func isLeader(_ state: GameState, playerID: Int) -> Bool {
-        func wealth(_ p: Player) -> Int { p.money + p.stock.values.reduce(0, +) }
-        guard let me = state.players.first(where: { $0.id == playerID }) else { return false }
-        return state.players.allSatisfy { wealth($0) <= wealth(me) }
-    }
+    // MARK: - Mail
 
-    public static func isLast(_ state: GameState, playerID: Int) -> Bool {
-        func wealth(_ p: Player) -> Int { p.money + p.stock.values.reduce(0, +) }
-        guard let me = state.players.first(where: { $0.id == playerID }) else { return false }
-        return state.players.allSatisfy { wealth($0) >= wealth(me) }
-    }
-
-    // MARK: - Player events
-
-    public struct PlayerEventSpec: Sendable {
-        public var id: String
-        public var positive: Bool
-        public var text: String
-    }
-
-    public static let playerEvents: [PlayerEventSpec] = [
-        .init(id: "package", positive: true, text: "A package from your home-world relatives: 3 Grain and 2 Voltite."),
-        .init(id: "traveler", positive: true, text: "A wandering space traveler repays your hospitality with two bars of Ferrite."),
-        .init(id: "bestBuilt", positive: true, text: "Your hauler was judged \"Best Built\" at the colony fair."),
-        .init(id: "tapDance", positive: true, text: "Your hauler won the colony tap-dancing contest."),
-        .init(id: "agriGrant", positive: true, text: "The Colony Council for Agriculture awarded you $20 for every Grain plot you developed."),
-        .init(id: "worms", positive: true, text: "The colony awarded you a bonus for helping stop the wart-worm infestation."),
-        .init(id: "museum", positive: true, text: "The museum bought your antique home computer."),
-        .init(id: "eelEating", positive: true, text: "You won the colony swamp-eel eating contest. (Yuck!)"),
-        .init(id: "charity", positive: true, text: "A charity from your home-world took pity on you."),
-        .init(id: "dumbness", positive: true, text: "Your off-world investment in Artificial Dumbness paid dividends."),
-        .init(id: "inheritance", positive: true, text: "A distant relative died and left you a vast fortune — after taxes."),
-        .init(id: "mooseRat", positive: true, text: "You found a dead moose-rat and sold the hide."),
-        .init(id: "extraPlot", positive: true, text: "You received an extra plot of land to encourage colony development."),
-        .init(id: "glacElves", positive: false, text: "Mischievous glac-elves broke into your storage shed and stole half your Grain."),
-        .init(id: "looseBolt", positive: false, text: "One of your haulers lost a bolt. Repairs were not cheap."),
-        .init(id: "deteriorated", positive: false, text: "Your mining haulers deteriorated from heavy use and needed costly repairs."),
-        .init(id: "dirtyCollectors", positive: false, text: "The solar collectors on your voltite haulers were filthy. Cleaning cost money."),
-        .init(id: "gypsyInlaws", positive: false, text: "Your space-gypsy inlaws made a mess of the town. You paid to clean it up."),
-        .init(id: "catBugs", positive: false, text: "Flying cat-bugs ate the roof off your house. Repairs cost you."),
-        .init(id: "kazinga", positive: false, text: "You lost money betting on the two-legged Kazinga races."),
-        .init(id: "batLizard", positive: false, text: "Your child was bitten by a bat-lizard. The hospital bill stung."),
-        .init(id: "lostClaim", positive: false, text: "You lost a plot of land because the claim was never recorded."),
+    public static let mail: [Mail] = [
+        .init(id: "soup", positive: true, text: "Your aunt sent soup. A LOT of soup.", effect: "+3 Grain, +2 Voltite"),
+        .init(id: "hitchhiker", positive: true, text: "A hitchhiker paid for the ride with the spare engine he was sitting on.", effect: "+2 Ferrite"),
+        .init(id: "pageant", positive: true, text: "Your hauler won \"Shiniest Knees\" at the town pageant.", effect: "prize money"),
+        .init(id: "ballet", positive: true, text: "Your hauler did ballet in the square. People threw coins. At it, then for it.", effect: "tips"),
+        .init(id: "farmgrant", positive: true, text: "The Charter loves photos of vegetables. It pays per farm.", effect: "$20 per Grain plot"),
+        .init(id: "plumbing", positive: true, text: "You fixed the fountain by kicking it. The town is grateful.", effect: "a reward"),
+        .init(id: "postcard", positive: true, text: "That ugly postcard you kept is now art.", effect: "a sale"),
+        .init(id: "staring", positive: true, text: "You beat a rock in a staring contest. PIP had bet on the rock.", effect: "winnings"),
+        .init(id: "crowd", positive: true, text: "Your fan club back home (both of them) raised some money.", effect: "a donation"),
+        .init(id: "invention", positive: true, text: "Your patent for edible socks finally paid out.", effect: "royalties"),
+        .init(id: "refund", positive: true, text: "The Charter overcharged you for oxygen. With interest!", effect: "a big refund"),
+        .init(id: "buttons", positive: true, text: "You found a jar of antique buttons under the porch.", effect: "a small sale"),
+        .init(id: "homestead", positive: true, text: "A clerk stamped the wrong form. You own another plot. Say nothing.", effect: "+1 plot of land"),
+        .init(id: "picnic", positive: false, text: "Something in a very small hat held a picnic in your pantry.", effect: "half your Grain is gone"),
+        .init(id: "hiccups", positive: false, text: "Your hauler has the hiccups. The mechanic charges per hic.", effect: "a repair bill"),
+        .init(id: "drillbits", positive: false, text: "The drills are worn down to toothpicks.", effect: "$75 per mine"),
+        .init(id: "windows", positive: false, text: "Birds have discovered your solar sails. All of them. All at once.", effect: "$40 per collector"),
+        .init(id: "karaoke", positive: false, text: "Your karaoke night ended in structural damage.", effect: "a repair bill"),
+        .init(id: "balloon", positive: false, text: "Your hot-air balloon was more of a hot-air roof remover.", effect: "a repair bill"),
+        .init(id: "snailrace", positive: false, text: "You bet on the fast snail. There was no fast snail.", effect: "a lost bet"),
+        .init(id: "cactus", positive: false, text: "You hugged the wrong plant. The clinic had questions.", effect: "a medical bill"),
+        .init(id: "paperwork", positive: false, text: "Page 94 of your land deed was a drawing of a horse. The claim is void.", effect: "you lose a plot"),
     ]
 
-    public static func playerEvent(_ id: String) -> PlayerEventSpec? {
-        playerEvents.first { $0.id == id }
-    }
+    public static func mail(_ id: String) -> Mail? { mail.first { $0.id == id } }
 
-    /// Roll a player event; returns its id or nil. Rank weighting: the leader
-    /// rarely gets positive events, the last placer rarely gets negative ones.
-    /// Every event happens at most once per game per player.
-    public static func rollPlayerEvent(state: GameState, playerID: Int, rng: inout RNG) -> String? {
-        guard let player = state.players.first(where: { $0.id == playerID }) else { return nil }
-        let available = playerEvents.filter { !player.seenEvents.contains($0.id) }
+    /// Rank weighted: the leader rarely gets good mail, the last placer
+    /// rarely gets bad mail. Each letter arrives at most once per settler.
+    static func rollMail(state: GameState, playerID: Int, rng: inout RNG) -> String? {
+        let player = state.players[playerID]
+        let available = mail.filter { !player.seenEvents.contains($0.id) }
         guard !available.isEmpty else { return nil }
-        let spec = available[rng.next(int: available.count)]
-        if spec.positive && isLeader(state, playerID: playerID) && rng.chance(50) { return nil }
-        if !spec.positive && isLast(state, playerID: playerID) && rng.chance(50) { return nil }
-        return spec.id
+        let letter = available[rng.next(int: available.count)]
+        let ranking = state.ranking()
+        if letter.positive && ranking.first == playerID && rng.chance(50) { return nil }
+        if !letter.positive && ranking.last == playerID && rng.chance(60) { return nil }
+        // Nobody loses their only land, or anything in the first rounds.
+        if !letter.positive && state.round < 3 { return nil }
+        if letter.id == "paperwork" && state.plotsOf(playerID).count < 4 { return nil }
+        return letter.id
     }
 
-    public static func applyPlayerEvent(_ id: String, to state: inout GameState, playerID: Int, rng: inout RNG) {
-        guard let index = state.players.firstIndex(where: { $0.id == playerID }) else { return }
-        state.players[index].seenEvents.insert(id)
+    /// Applies a letter and returns how much money changed hands.
+    @discardableResult
+    static func applyMail(_ id: String, to state: inout GameState, playerID pid: Int, rng: inout RNG) -> Int {
+        state.players[pid].seenEvents.insert(id)
+        let before = state.players[pid].money
 
         func money(_ amount: Int) {
-            state.players[index].money = max(0, state.players[index].money + amount)
+            state.players[pid].money = max(0, state.players[pid].money + amount)
         }
+        func haulers(_ types: [Resource]) -> Int {
+            state.plots.filter { $0.owner == pid && $0.hauler.map { types.contains($0.type) } == true }.count
+        }
+        func between(_ low: Int, _ high: Int) -> Int { (low + rng.next(int: high - low + 1)) / 5 * 5 }
 
         switch id {
-        case "package":
-            state.players[index].stock[.grain, default: 0] += 3
-            state.players[index].stock[.voltite, default: 0] += 2
-        case "traveler":
-            state.players[index].stock[.ferrite, default: 0] += 2
-        case "bestBuilt":
-            money(rng.next(int: 101) + 50)
-        case "tapDance":
-            money(rng.next(int: 101) + 50)
-        case "agriGrant":
-            let grainPlots = state.plots.filter { $0.owner == playerID && $0.hauler?.type == .grain }.count
-            money(grainPlots * 20)
-        case "worms":
-            money(rng.next(int: 51) + 50)
-        case "museum":
-            money(rng.next(int: 101) + 100)
-        case "eelEating":
-            money(rng.next(int: 51) + 50)
-        case "charity":
-            money(rng.next(int: 151) + 100)
-        case "dumbness":
-            money(rng.next(int: 101) + 100)
-        case "inheritance":
-            money(rng.next(int: 301) + 200)
-        case "mooseRat":
-            money(rng.next(int: 51) + 30)
-        case "extraPlot":
+        case "soup":
+            state.players[pid].stock[.grain, default: 0] += 3
+            state.players[pid].stock[.voltite, default: 0] += 2
+        case "hitchhiker": state.players[pid].stock[.ferrite, default: 0] += 2
+        case "pageant", "ballet": money(between(50, 150))
+        case "farmgrant": money(max(20, haulers([.grain]) * 20))
+        case "plumbing", "staring": money(between(50, 100))
+        case "postcard", "invention": money(between(100, 200))
+        case "crowd": money(between(100, 250))
+        case "refund": money(between(200, 400))
+        case "buttons": money(between(30, 80))
+        case "homestead":
             let free = state.plots.filter { $0.owner == nil }
-            if !free.isEmpty {
-                let gift = free[rng.next(int: free.count)]
-                state.plots[gift.id].owner = playerID
-            } else {
-                money(100)
-            }
-        case "glacElves":
-            state.players[index].stock[.grain, default: 0] /= 2
-        case "looseBolt":
-            money(-(rng.next(int: 51) + 50))
-        case "deteriorated":
-            let mining = state.plots.filter {
-                $0.owner == playerID && ($0.hauler?.type == .ferrite || $0.hauler?.type == .lumite)
-            }.count
-            money(-(min(4, mining) * 75))
-        case "dirtyCollectors":
-            let voltiteHaulers = state.plots.filter { $0.owner == playerID && $0.hauler?.type == .voltite }.count
-            money(-(voltiteHaulers * 40))
-        case "gypsyInlaws":
-            money(-(rng.next(int: 101) + 100))
-        case "catBugs":
-            money(-(rng.next(int: 71) + 80))
-        case "kazinga":
-            money(-(rng.next(int: 101) + 50))
-        case "batLizard":
-            money(-(rng.next(int: 151) + 100))
-        case "lostClaim":
-            let owned = state.plots.filter { $0.owner == playerID }
+            if free.isEmpty { money(100) } else { state.plots[free[rng.next(int: free.count)].id].owner = pid }
+        case "picnic": state.players[pid].stock[.grain, default: 0] /= 2
+        case "hiccups", "snailrace": money(-between(50, 120))
+        case "drillbits": money(-max(50, min(4, haulers([.ferrite, .lumite])) * 75))
+        case "windows": money(-max(40, haulers([.voltite]) * 40))
+        case "karaoke", "balloon": money(-between(80, 180))
+        case "cactus": money(-between(100, 200))
+        case "paperwork":
+            let owned = state.plots.filter { $0.owner == pid }
             if !owned.isEmpty {
-                let lost = owned[rng.next(int: owned.count)]
-                state.plots[lost.id].owner = nil
-                state.plots[lost.id].hauler = nil
+                let lost = owned[rng.next(int: owned.count)].id
+                state.plots[lost].owner = nil
+                state.plots[lost].hauler = nil
+                state.plots[lost].forSale = false
             }
-        default:
-            break
+        default: break
         }
+        return state.players[pid].money - before
     }
 }

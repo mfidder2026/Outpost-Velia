@@ -8,343 +8,255 @@ public enum AIBrain {
 
     /// The resource this AI settles around, based on its land and the mode.
     public static func strategy(_ state: GameState, playerID: Int) -> Resource {
-        if state.mode.hasLumite {
-            let rich = state.plotsOf(playerID).filter { $0.surveyed && $0.lumiteQuality >= 2 }.count
-            if rich >= 2 { return .lumite }
-        }
         var scores: [Resource: Int] = [.grain: 0, .voltite: 0, .ferrite: 0, .lumite: 0]
-        for plot in state.plotsOf(playerID) {
-            switch plot.terrain {
-            case .river:
-                scores[.grain, default: 0] += 3
-                scores[.voltite, default: 0] += 2
-            case .plains:
-                scores[.voltite, default: 0] += 3
-                scores[.grain, default: 0] += 2
-                scores[.ferrite, default: 0] += 1
-            case .mountain:
-                scores[.ferrite, default: 0] += 3
-                scores[.voltite, default: 0] += 1
+        for plot in state.plotsOf(playerID) where plot.hauler == nil {
+            for resource in Resource.allCases where resource != .lumite || plot.surveyed {
+                scores[resource]! += RulesEngine.baseQuality(resource, terrain: plot.terrain,
+                                                            lumiteQuality: plot.lumiteQuality)
             }
-            if plot.surveyed { scores[.lumite, default: 0] += plot.lumiteQuality }
         }
-        // Energy self-sufficiency matters more than anything else.
-        let nonVolt = state.nonVoltiteHaulerCount(playerID)
-        let voltHaulers = state.installedHaulers(of: playerID).filter { $0.hauler?.type == .voltite }.count
-        if voltHaulers < nonVolt { scores[.voltite, default: 0] += 4 }
-        return scores.max { $0.value < $1.value }?.key ?? .ferrite
+        if let talent = state.players[playerID].race.harvestTalent { scores[talent]! += 2 }
+        // Chase whatever the Depot pays best for.
+        for resource in Resource.allCases where scores[resource]! > 0 {
+            scores[resource]! += state.depotPrice(resource) / 20
+        }
+        return best(scores)
     }
 
-    // MARK: - Land claim
+    /// Highest score, in a fixed order on ties (dictionaries have none).
+    private static func best(_ scores: [Resource: Int]) -> Resource {
+        var winner = Resource.ferrite
+        for resource in Resource.allCases where scores[resource, default: 0] > scores[winner, default: 0] {
+            winner = resource
+        }
+        return winner
+    }
+
+    // MARK: - Land
 
     public static func plotValue(_ state: GameState, plotID: Int, playerID: Int) -> Int {
         let plot = state.plots[plotID]
-        var value: Int
-        switch plot.terrain {
-        case .river: value = 3
-        case .mountain: value = 3
-        case .plains: value = 2
-        }
+        var value = plot.terrain == .plains ? 2 : 3
         if state.mode.hasLumite {
-            if plot.surveyed {
-                value += plot.lumiteQuality >= 2 ? 3 : (plot.lumiteQuality == 1 ? 1 : 0)
-            } else if plot.terrain != .river {
-                value += 1 // lottery ticket
-            }
+            if plot.surveyed { value += plot.lumiteQuality * 3 / 2 }
+            else if plot.terrain != .river { value += 1 } // lottery ticket
         }
-        // Synergy with already-owned, working neighbours.
+        // Synergy with land already owned next door.
         let neighbours = state.plots.filter {
             $0.owner == playerID && $0.id != plotID
                 && abs($0.row - plot.row) + abs($0.col - plot.col) == 1
-                && $0.hauler != nil
         }
-        value += min(2, neighbours.count)
-        return value
+        return value + min(2, neighbours.count)
     }
 
-    public static func claimShouldPress(_ state: GameState, playerID: Int) -> Bool {
-        guard let lc = state.landClaim, lc.distributionsLeft > 0,
-              !lc.claimedBy.contains(playerID) else { return false }
-        let value = plotValue(state, plotID: lc.currentPlotID, playerID: playerID)
-        var threshold: Int
-        switch state.aiDifficulty {
-        case .easy: threshold = 3
-        case .normal: threshold = 2
-        case .hard: threshold = 2
+    /// The plot this settler will wait for during the land grant.
+    static func claimWish(_ state: inout GameState, playerID: Int) -> Int? {
+        let noise = switch state.aiDifficulty { case .easy: 40; case .normal: 22; case .hard: 8 }
+        var wish: (id: Int, value: Int)?
+        for plot in state.plots where plot.owner == nil {
+            let value = plotValue(state, plotID: plot.id, playerID: playerID) * 10 + state.rng.next(int: noise)
+            if wish == nil || value > wish!.value { wish = (plot.id, value) }
         }
-        // Early land rush: grab whatever is available in the first rounds.
-        if state.round <= 2 { threshold -= 1 }
-        return value >= max(0, threshold)
+        return wish?.id
     }
 
-    // MARK: - Land auctions
+    static func claimShouldPress(_ state: inout GameState, playerID: Int) -> Bool {
+        guard let lc = state.landClaim, lc.claimed[playerID] == nil else { return false }
+        // Humans see the frame arrive first; so do we.
+        let reaction = switch state.aiDifficulty { case .easy: 0.85; case .normal: 0.65; case .hard: 0.4 }
+        guard lc.cursorTimer >= lc.cursorInterval * reaction else { return false }
+        guard let wish = lc.wishes[playerID] else { return lc.loopsDone >= 1 }
+        if state.plots[wish].owner != nil {
+            state.landClaim!.wishes[playerID] = claimWish(&state, playerID: playerID)
+            return false
+        }
+        return lc.currentPlotID == wish
+    }
 
-    public enum AuctionDecision { case bid, pass, wait }
+    // MARK: - Trading floor
 
-    public static func auctionDecision(_ state: GameState, playerID: Int) -> AuctionDecision {
-        guard let au = state.auction, let current = au.current,
-              !au.passed.contains(playerID), au.highestBidder != playerID,
-              let player = state.player(playerID) else { return .wait }
-        // Reaction pacing: each AI acts once its delay slot has passed.
-        let elapsed = Double(Rules.auctionSeconds) - au.timer
-        let slot = Double(state.players.filter { $0.isAI && $0.id < playerID }.count)
-        if elapsed < slot * state.aiDifficulty.reactionDelay { return .wait }
+    /// Decides once, as the floor opens, what a deal is worth.
+    static func floorPlan(_ state: inout GameState, playerID pid: Int) -> TradingFloor.Plan? {
+        guard let f = state.floor else { return nil }
+        let player = state.players[pid]
+        let skill = state.aiDifficulty.priceSkill
+        let mood = Double(state.rng.next(int: 101)) / 100
+        let pause = state.aiDifficulty.reactionDelay * (0.2 + mood)
 
-        let value = plotValue(state, plotID: current, playerID: playerID)
-        var willingness = value * 20 + 20 + Int(20 * state.aiDifficulty.priceSkill)
-        // Rich late-game settlers grab prime land more aggressively.
-        willingness += player.money / 8
-        if state.aiDifficulty == .easy { willingness = willingness * 2 / 3 }
-        // Never spend the last dollars: keep a reserve for haulers and food.
-        let spendCap = min(willingness, player.money - 300)
-        let next = au.currentBid + Rules.auctionStep
-        guard next <= spendCap else { return .pass }
-        return .bid
+        switch f.kind {
+        case .land(let plotID):
+            guard state.plots[plotID].owner != pid else { return nil }
+            let value = Double(plotValue(state, plotID: plotID, playerID: pid))
+            // Late land has fewer harvests left to earn itself back.
+            let horizon = 0.5 + 0.5 * Double(state.totalRounds - state.round) / Double(state.totalRounds)
+            let worth = Double(state.landPrice) * (0.55 + 0.18 * value) * (0.75 + 0.5 * mood) * horizon
+            let reserve = 150.0
+            return .init(limit: min(worth, Double(player.money) - reserve), target: 0, patience: 0.5, pause: pause)
+
+        case .goods(let resource):
+            let need = f.need[pid], amount = player.amount(resource)
+            switch f.roles[pid] {
+            case .out:
+                return nil
+            case .sell:
+                return .init(limit: f.low, target: need, patience: 0.6 + 0.35 * mood * skill, pause: pause)
+            case .buy:
+                let normal = f.high
+                var limit = normal * (0.9 + 0.35 * mood)
+                // Desperation pays: an empty pantry beats any principle.
+                if amount == 0 || need - amount >= 2 { limit = max(limit, normal * (1.6 + mood)) }
+                return .init(limit: min(limit, Double(player.money) * 0.6), target: need,
+                             patience: 0.45 + 0.35 * mood * skill, pause: pause)
+            }
+        }
+    }
+
+    /// Which way to walk right now: -1, 0 or 1.
+    static func floorMove(_ state: GameState, floor f: inout TradingFloor, playerID pid: Int, dt: Double) -> Double {
+        guard var plan = f.plans[pid] else { return 0 }
+        if plan.pause > 0 {
+            plan.pause -= dt
+            f.plans[pid] = plan
+            return 0
+        }
+        let here = f.price[pid]
+        let progress = 1 - f.timer / f.timerTotal
+        func toward(_ target: Double) -> Double {
+            abs(target - here) < f.span * 0.004 ? 0 : (target > here ? 1 : -1)
+        }
+
+        guard let resource = f.resource else {
+            // Land: stay just ahead of the best rival, up to the limit.
+            let rival = f.roles.indices.filter { $0 != pid && f.roles[$0] == .buy && f.isActive($0) }
+                .map { f.price[$0] }.max()
+            let goal = rival.map { $0 + f.span * 0.05 } ?? f.low + 1
+            guard goal <= plan.limit, here < goal else { return 0 }
+            if here + f.span / 3 * dt >= goal {
+                // Took the lead: catch a breath before answering the next bid.
+                let wobble = Double((f.arrivals &* 37 &+ pid &* 11) % 10) / 10
+                f.plans[pid]!.pause = state.aiDifficulty.reactionDelay * (0.3 + wobble)
+            }
+            return 1
+        }
+
+        let amount = state.players[pid].amount(resource)
+        let ease = min(1, progress / plan.patience)
+        switch f.roles[pid] {
+        case .out:
+            return 0
+
+        case .buy:
+            if amount >= plan.target { return toward(f.buyerBench) }
+            let ask = f.bestSeller().map { f.price[$0] }
+            let offer = [ask, f.depotSells.map(Double.init)].compactMap { $0 }.min()
+            if let offer, offer <= plan.limit, progress > 0.25 || offer <= f.low + f.span * 0.5 {
+                return toward(offer)
+            }
+            return toward(f.low + (plan.limit - f.low) * ease)
+
+        case .sell:
+            if amount <= plan.target { return toward(f.sellerBench) }
+            let shop = Double(f.depotBuys ?? Int(f.low))
+            let hungry = f.roles.indices.contains { other in
+                f.roles[other] == .buy && (f.plans[other].map { state.players[other].amount(resource) < $0.target } ?? true)
+            }
+            guard hungry else { return progress > 0.08 ? toward(shop) : toward(f.high) }
+            // Hold out for settlers first, settle for the Depot at the end.
+            let floorPrice = progress > 0.82 ? shop : f.low + f.span * 0.3
+            let desire = f.high - (f.high - floorPrice) * ease
+            if let bidder = f.bestBuyer(), f.price[bidder] >= desire - f.span * 0.2 { return toward(f.price[bidder]) }
+            return toward(desire)
+        }
     }
 
     // MARK: - Build phase
 
-    static func aiSpendTime(_ state: inout GameState, _ seconds: Double) {
-        if state.build?.turn != nil {
-            state.build!.turn!.timeRemaining -= seconds
+    public enum BuildAction: Sendable, Equatable {
+        case survey(Int)
+        case buy(Resource)
+        case install(Int)
+        case saloon
+    }
+
+    /// The next thing this settler wants to do. The app walks them there; the
+    /// headless simulator performs it on the spot.
+    public static func nextBuildAction(_ state: GameState) -> BuildAction {
+        guard let turn = state.build?.turn else { return .saloon }
+        let pid = turn.playerID
+        let player = state.players[pid]
+        let empties = state.plotsOf(pid).filter { $0.hauler == nil }
+
+        if let hauler = turn.pendingHauler {
+            if let plot = bestPlot(for: hauler.type, in: empties, state: state, playerID: pid) { return .install(plot.id) }
+            return .saloon
+        }
+        guard turn.timeRemaining > 7, !empties.isEmpty else { return .saloon }
+
+        if state.mode.hasLumite, let target = empties.first(where: { !$0.surveyed && $0.terrain != .river }) {
+            return .survey(target.id)
+        }
+        for type in wishList(state: state, playerID: pid, empties: empties)
+        where bestPlot(for: type, in: empties, state: state, playerID: pid) != nil {
+            return player.money >= state.haulerCost(type, playerID: pid) + 25 ? .buy(type) : .saloon
+        }
+        return .saloon
+    }
+
+    /// Performs one action on the state, including the time it costs.
+    @discardableResult
+    public static func perform(_ action: BuildAction, on state: inout GameState) -> Bool {
+        guard let pid = state.build?.turn?.playerID else { return false }
+        switch action {
+        case .survey(let plot):
+            state.build!.turn!.timeRemaining -= 4
+            return state.survey(playerID: pid, plotID: plot)
+        case .buy(let type):
+            state.build!.turn!.timeRemaining -= 3
+            return state.buyHauler(playerID: pid, type: type)
+        case .install(let plot):
+            state.build!.turn!.timeRemaining -= 4
+            return state.installHauler(playerID: pid, plotID: plot)
+        case .saloon:
+            return state.enterSaloon(playerID: pid)
         }
     }
 
-    /// Runs a full AI build turn synchronously: surveys, buys, installs,
-    /// then retires to the Saloon when there is nothing left to do.
+    /// Plays a whole turn at once.
     public static func runBuildTurn(_ state: inout GameState) {
-        guard let pid = state.build?.turn?.playerID else { return }
-        var iterations = 0
-        while iterations < 16 {
-            iterations += 1
-            guard state.build?.turn?.playerID == pid,
-                  let player = state.player(pid) else { break }
-            let timeLeft = state.build!.turn!.timeRemaining
-
-            // Grummle spotted? Run and catch it (once per round).
-            if state.build?.grummlePlot != nil && !player.grummleCaught {
-                _ = state.catchGrummle(playerID: pid)
-                aiSpendTime(&state, 4)
-                continue
-            }
-
-            // Survey early in tournament mode: free information.
-            if state.mode.hasLumite && iterations <= 2 && timeLeft > 25 {
-                if let target = state.plotsOf(pid).first(where: { !$0.surveyed && $0.terrain != .river }) {
-                    _ = state.survey(playerID: pid, plotID: target.id)
-                    aiSpendTime(&state, 5)
-                    continue
-                }
-            }
-
-            let empties = state.plotsOf(pid).filter { $0.hauler == nil }
-            guard !empties.isEmpty else {
-                if state.log.last?.contains("no empty plots") != true {
-                    state.appendLog("P\(pid + 1): no empty plots (owns \(state.plotsOf(pid).count), $\(player.money))")
-                }
-                if timeLeft > 1 { _ = state.enterSaloon(playerID: pid) }
-                break
-            }
-
-            let type = desiredHaulerType(state: state, playerID: pid, empties: empties)
-            // Fall back to other types when the wanted one has no suitable plot.
-            let candidates: [Resource] = type == .lumite ? [.lumite] : [type, strategy(state, playerID: pid), .voltite, .grain, .ferrite]
-            var chosenType: Resource?
-            var chosenPlot: Plot?
-            for candidate in candidates {
-                if let plot = bestPlot(for: candidate, in: empties) {
-                    chosenType = candidate
-                    chosenPlot = plot
-                    break
-                }
-            }
-            guard let chosenType, let plot = chosenPlot else {
-                if timeLeft > 1 { _ = state.enterSaloon(playerID: pid) }
-                break
-            }
-
-            let cost = RulesEngine.haulerPrice(state: state) + chosenType.equipmentCost
-            guard player.money >= cost else {
-                state.appendLog("P\(pid + 1): can't afford \(chosenType.displayName) hauler ($\(cost), has $\(player.money))")
-                if timeLeft > 1 { _ = state.enterSaloon(playerID: pid) }
-                break
-            }
-
-            if state.buyHauler(playerID: pid, type: chosenType),
-               state.installHauler(playerID: pid, plotID: plot.id) {
-                aiSpendTime(&state, 6)
-                continue
-            }
-            break
+        for _ in 0..<40 where state.build?.turn != nil {
+            if !perform(nextBuildAction(state), on: &state) { state.endBuildTurn() }
         }
     }
 
-    static func desiredHaulerType(state: GameState, playerID: Int, empties: [Plot]) -> Resource {
+    static func wishList(state: GameState, playerID: Int, empties: [Plot]) -> [Resource] {
         let mine = state.installedHaulers(of: playerID)
-        let volt = mine.filter { $0.hauler?.type == .voltite }.count
-        let nonVolt = mine.count - volt
-        let grain = mine.filter { $0.hauler?.type == .grain }.count
+        let count = { (type: Resource) in mine.filter { $0.hauler?.type == type }.count }
+        let nonVolt = mine.count - count(.voltite)
 
+        var wishes: [Resource] = []
         // Food security first: roughly one grain hauler per 3 grain of need.
-        let grainNeed = Rules.grainNeed(round: state.round)
-        if grain * 3 < grainNeed && grain < 3 { return .grain }
+        if count(.grain) * 3 < Rules.grainNeed(round: state.round) { wishes.append(.grain) }
         // Then energy: every non-volt hauler eats a voltite per round.
-        if volt < nonVolt { return .voltite }
-        if state.mode.hasLumite && empties.contains(where: { $0.surveyed && $0.lumiteQuality >= 2 }) {
-            return .lumite
-        }
-        return strategy(state, playerID: playerID)
+        let power = state.players[playerID].amount(.voltite) / 2 + count(.voltite) * 3
+        if power < nonVolt + 1 { wishes.append(.voltite) }
+        if empties.contains(where: { $0.surveyed && $0.lumiteQuality >= 2 }) { wishes.append(.lumite) }
+        wishes.append(strategy(state, playerID: playerID))
+        return wishes + [.ferrite, .voltite, .grain]
     }
 
-    static func bestPlot(for type: Resource, in plots: [Plot]) -> Plot? {
-        let candidates: [Plot]
-        if type == .lumite {
-            candidates = plots.filter { $0.surveyed && $0.lumiteQuality > 0 }
-        } else {
-            candidates = plots
-        }
-        return candidates
-            .map { ($0, RulesEngine.baseQuality(type, terrain: $0.terrain, lumiteQuality: $0.lumiteQuality)) }
-            .filter { $0.1 > 0 }
-            .max { $0.1 < $1.1 }?
-            .0
-    }
-
-    // MARK: - Market phase
-
-    public static func marketRole(_ state: GameState, playerID: Int, resource: Resource) -> MarketState.Role {
-        guard let player = state.player(playerID) else { return .skip }
-        let amount = player.amount(resource)
-
-        switch resource {
-        case .lumite:
-            return amount > 0 ? .sell : .skip
-        case .grain:
-            let need = Rules.grainNeed(round: min(state.round + 1, state.totalRounds))
-            if amount < need { return player.money >= 50 ? .buy : .skip }
-            if amount > need + 1 { return .sell }
-            return .skip
-        case .voltite:
-            let need = max(1, state.nonVoltiteHaulerCount(playerID))
-            if amount < need { return player.money >= 45 ? .buy : .skip }
-            if amount > need + 1 { return .sell }
-            return .skip
-        case .ferrite:
-            // Keep the Depot stocked so H.A.U.L.E.R. prices stay at $100.
-            let depotLow = (state.depotStock[.ferrite] ?? 0) < 4
-            if amount > 4 || (depotLow && amount >= 2) { return .sell }
-            return .skip
-        }
-    }
-
-    public static func aiAsk(_ state: GameState, playerID: Int, resource: Resource) -> Int {
-        guard let market = state.market else { return resource.depotSellPrice }
-        if resource == .lumite { return market.lumiteExportPrice }
-        let floor = resource.depotSellPrice
-        let skill = state.aiDifficulty.priceSkill
-        let ask = Int(Double(market.currentPrice) * (1.0 + 0.2 * skill)) + 10
-        return max(floor, ask)
-    }
-
-    /// AI buyers only accept prices within their budget; humans decide for themselves.
-    public static func buyerAccepts(_ state: GameState, buyerID: Int, price: Int) -> Bool {
-        guard let buyer = state.player(buyerID), buyer.isAI,
-              let market = state.market else { return true }
-        let resource = market.resource
-        var maxPay: Int
-        switch resource {
-        case .grain: maxPay = 50 + Int(30 * state.aiDifficulty.priceSkill)
-        case .voltite: maxPay = 45 + Int(30 * state.aiDifficulty.priceSkill)
-        case .ferrite: maxPay = 85 + Int(30 * state.aiDifficulty.priceSkill)
-        case .lumite: return false // AI never buys lumite (nobody sells it but them)
-        }
-        // Desperation pays: a starving settler holds out for almost any price,
-        // which is what lets skillful sellers squeeze a monopoly.
-        if resource == .voltite && buyer.amount(.voltite) == 0 { maxPay += 100 }
-        if resource == .grain && buyer.amount(.grain) == 0 { maxPay += 100 }
-        if (resource == .grain || resource == .voltite) && buyer.amount(resource) == 0 {
-            maxPay = max(maxPay, 180)
-        }
-        return price <= maxPay && buyer.money >= price
-    }
-
-    /// AI buyers stop once they hold enough for next round's needs —
-    /// no more dumping the entire wallet on grain.
-    public static func aiDoneBuying(_ state: GameState, playerID: Int, resource: Resource) -> Bool {
-        guard let player = state.player(playerID) else { return true }
-        switch resource {
-        case .grain:
-            let need = Rules.grainNeed(round: min(state.round + 1, state.totalRounds))
-            return player.amount(.grain) >= need
-        case .voltite:
-            let need = max(1, state.nonVoltiteHaulerCount(playerID))
-            return player.amount(.voltite) >= need + 1
-        case .ferrite:
-            return player.amount(.ferrite) >= 4
-        case .lumite:
-            return true // AI never buys lumite
-        }
-    }
-
-    /// Walks an AI figure toward its target during the running stage.
-    public static func marketStep(_ state: inout GameState, playerID: Int) {
-        guard var m = state.market, m.stage == .running,
-              let role = m.roles[playerID], role != .skip,
-              var fig = m.figures[playerID] else { return }
-        let resource = m.resource
-
-        func moveToward(_ tx: Double, _ ty: Double) {
-            let dx = tx - fig.x, dy = ty - fig.y
-            let dist = (dx * dx + dy * dy).squareRoot()
-            if dist > 0.001 {
-                let step = min(0.02, dist)
-                fig.x += dx / dist * step
-                fig.y += dy / dist * step
+    static func bestPlot(for type: Resource, in plots: [Plot], state: GameState, playerID: Int) -> Plot? {
+        var winner: (plot: Plot, score: Int)?
+        for plot in plots where type != .lumite || plot.surveyed {
+            let quality = RulesEngine.baseQuality(type, terrain: plot.terrain, lumiteQuality: plot.lumiteQuality)
+            guard quality > 0 else { continue }
+            let friendly = state.plots.contains {
+                $0.owner == playerID && $0.hauler?.type == type
+                    && abs($0.row - plot.row) + abs($0.col - plot.col) == 1
             }
+            let score = quality * 2 + (friendly ? 1 : 0)
+            if winner == nil || score > winner!.score { winner = (plot, score) }
         }
-
-        switch role {
-        case .buy:
-            if resource != .lumite && state.depotCanSell(resource) {
-                moveToward(MarketState.depotPosition.x, MarketState.depotPosition.y)
-            } else {
-                // Chase the cheapest player seller.
-                var bestID: Int?
-                var bestAsk = Int.max
-                for (pid, r) in m.roles where r == .sell && pid != playerID {
-                    let ask = m.asks[pid] ?? m.currentPrice
-                    if ask < bestAsk { bestAsk = ask; bestID = pid }
-                }
-                if let bestID, let f = m.figures[bestID] {
-                    moveToward(f.x, f.y)
-                } else {
-                    moveToward(MarketState.depotPosition.x, MarketState.depotPosition.y)
-                }
-            }
-        case .sell:
-            if resource == .lumite {
-                moveToward(MarketState.depotPosition.x, MarketState.depotPosition.y)
-            } else {
-                // Nearest buyer, else the Depot (which always buys).
-                var bestDist = Double.greatestFiniteMagnitude
-                var target: (Double, Double)?
-                for (pid, r) in m.roles where r == .buy && pid != playerID {
-                    guard let f = m.figures[pid] else { continue }
-                    let d = (f.x - fig.x) * (f.x - fig.x) + (f.y - fig.y) * (f.y - fig.y)
-                    if d < bestDist { bestDist = d; target = (f.x, f.y) }
-                }
-                if let target {
-                    moveToward(target.0, target.1)
-                } else {
-                    moveToward(MarketState.depotPosition.x, MarketState.depotPosition.y)
-                }
-            }
-        case .skip:
-            return
-        }
-
-        m.figures[playerID] = fig
-        state.market = m
+        return winner?.plot
     }
 }
 
@@ -357,62 +269,32 @@ public enum GameSimulator {
     public static func run(seed: UInt64? = nil, mode: GameMode = .standard,
                            difficulty: AIDifficulty = .normal,
                            tick: Double = 0.1, maxTicks: Int = 2_000_000) -> GameState {
-        var state = GameState(
-            mode: mode,
-            humanRaces: [],
-            aiDifficulty: difficulty,
-            seed: seed ?? UInt64.random(in: 1...UInt64.max)
-        )
+        var state = GameState(mode: mode, humanRaces: [], aiDifficulty: difficulty,
+                              seed: seed ?? UInt64.random(in: 1...UInt64.max))
         var ticks = 0
         while state.phase != .gameOver && ticks < maxTicks {
             ticks += 1
-            switch state.phase {
-            case .landClaim:
-                state.tickLandClaim(tick)
-                for pid in state.players.filter({ $0.isAI }).map(\.id) {
-                    if AIBrain.claimShouldPress(state, playerID: pid) {
-                        _ = state.claimPlot(playerID: pid)
-                    }
-                }
-
-            case .landAuction:
-                state.tickAuction(tick)
-                for pid in state.players.filter({ $0.isAI }).map(\.id) {
-                    if AIBrain.auctionDecision(state, playerID: pid) == .bid {
-                        state.bid(playerID: pid)
-                    }
-                }
-
-            case .build:
-                if state.build?.turn == nil {
-                    state.continueBuild()
-                } else if let pid = state.build?.turn?.playerID, state.players[pid].isAI {
-                    AIBrain.runBuildTurn(&state)
-                    if state.build?.turn != nil {
-                        state.endBuildTurn()
-                    }
-                    state.continueBuild()
-                } else {
-                    // Human turns in a headless run: let the clock run out.
-                    while state.build?.turn != nil {
-                        state.tickBuild(tick * 4)
-                    }
-                    state.continueBuild()
-                }
-
-            case .harvest:
-                state.startMarketPhase()
-
-            case .market:
-                state.tickMarket(tick)
-
-            case .ledger:
-                state.nextRound()
-
-            case .gameOver:
-                break
-            }
+            step(&state, tick)
         }
         return state
+    }
+
+    /// One tick of whatever phase the game is in, with nobody at the controls.
+    public static func step(_ state: inout GameState, _ tick: Double) {
+        switch state.phase {
+        case .briefing: state.beginRound()
+        case .landClaim: state.tickLandClaim(tick)
+        case .landAuction, .market: state.tickFloor(tick)
+        case .build:
+            if state.build?.turn == nil { state.continueBuild(); return }
+            if state.players[state.build!.turn!.playerID].isAI {
+                AIBrain.runBuildTurn(&state)
+            } else {
+                state.tickBuild(tick * 4) // let the clock run out
+            }
+        case .harvest: state.startMarketPhase()
+        case .ledger: state.nextRound()
+        case .gameOver: break
+        }
     }
 }

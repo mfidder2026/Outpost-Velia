@@ -2,86 +2,93 @@ import AppKit
 import SceneKit
 import GameCore
 
-// OUTPOST: The Founding of Velia
+// Outpost Velia
 //
-// Command line:
-//   OutpostVelia                 -> start the game window
-//   OutpostVelia --smoke         -> render the diorama for a moment and exit
-//   OutpostVelia --simulate [N]  -> run N headless AI games (balance checks)
+//   OutpostVelia                                  play
+//   OutpostVelia --simulate [N] [--seed S] [--log]  N games between computers
+//   OutpostVelia --mute                           play without sound
+//   OutpostVelia --smoke                          open the window, measure, quit
+//   OutpostVelia --rehearse DIR [players] [mode]  a robot plays a whole game; pictures go to DIR
+//   OutpostVelia --shots DIR [sheet]              renders of the models and scenes
 
 let arguments = CommandLine.arguments
+func value(after flag: String, _ offset: Int = 1) -> String? {
+    guard let i = arguments.firstIndex(of: flag), arguments.count > i + offset, !arguments[i + offset].hasPrefix("--") else { return nil }
+    return arguments[i + offset]
+}
 
 if arguments.contains("--simulate") {
-    let count: Int
-    if let index = arguments.firstIndex(of: "--simulate"), arguments.count > index + 1,
-       let parsed = Int(arguments[index + 1]) {
-        count = parsed
-    } else {
-        count = 10
-    }
-    let seed: UInt64?
-    if let index = arguments.firstIndex(of: "--seed"), arguments.count > index + 1 {
-        seed = UInt64(arguments[index + 1])
-    } else {
-        seed = nil
-    }
-    let showLog = arguments.contains("--log")
+    let count = max(1, value(after: "--simulate").flatMap(Int.init) ?? 10)
+    let seed = value(after: "--seed").flatMap(UInt64.init)
     let modes: [GameMode] = [.beginner, .standard, .tournament]
     var collapsed = 0
-    for game in 1...max(1, count) {
+    for game in 1...count {
         let mode = modes[(game - 1) % modes.count]
         let state = GameSimulator.run(seed: seed.map { $0 + UInt64(game) }, mode: mode)
-        let scores = state.players.map { "\($0.name):$\($0.money)/score\($0.score)" }.joined(separator: "  ")
-        let colony = state.players.reduce(0) { $0 + $1.score }
         if state.ending?.collapsed == true { collapsed += 1 }
-        print("game \(game) [\(mode.rawValue)] rounds=\(state.round)/\(state.totalRounds) phase=\(state.phase.rawValue) colony=\(colony) ending=\(state.ending?.title ?? "-")")
-        print("  \(scores)")
-        if showLog {
-            for line in state.log { print("  | \(line)") }
-        }
+        print("game \(game) [\(mode.rawValue)] rounds=\(state.round)/\(state.totalRounds) colony=\(state.players.reduce(0) { $0 + $1.score }) ending=\(state.ending?.title ?? "-")")
+        print("  " + state.players.map { "\($0.name):$\($0.money)/score\($0.score)" }.joined(separator: "  "))
+        if arguments.contains("--log") { for line in state.log { print("  | \(line)") } }
     }
-    if count > 1 {
-        print("collapses: \(collapsed)/\(count)")
-    }
+    if count > 1 { print("collapses: \(collapsed)/\(count)") }
     exit(EXIT_SUCCESS)
 }
 
-if arguments.contains("--smoke") {
-    // Render the Velia diorama briefly, then exit cleanly.
-    let app = NSApplication.shared
-    app.setActivationPolicy(.regular)
-
-    final class SmokeDelegate: NSObject, NSApplicationDelegate {
-        var window: NSWindow!
-        func applicationDidFinishLaunching(_ notification: Notification) {
-            let demo = GameState(mode: .standard, humanRaces: [.bumpkin],
-                                 aiDifficulty: .normal, seed: 42)
-            let scnView = SCNView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
-            scnView.scene = MapView3D.makeScene(from: demo)
-            window = NSWindow(contentRect: scnView.frame,
-                              styleMask: [.titled, .closable],
-                              backing: .buffered, defer: false)
-            window.title = "Velia smoke test"
-            window.contentView = scnView
-            window.makeKeyAndOrderFront(nil)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                print("smoke test OK")
-                exit(EXIT_SUCCESS)
-            }
-        }
-    }
-    let delegate = SmokeDelegate()
-    app.delegate = delegate
-    app.run()
+if let directory = value(after: "--shots") {
+    Darkroom.run(directory: directory, only: value(after: "--shots", 2))
     exit(EXIT_SUCCESS)
 }
 
-// MARK: - Game window
+if let directory = value(after: "--rehearse") {
+    MainActor.assumeIsolated {
+        _ = NSApplication.shared
+        try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        let people = min(4, max(1, value(after: "--rehearse", 2).flatMap(Int.init) ?? 1))
+        let mode = value(after: "--rehearse", 3).flatMap(GameMode.init(rawValue:)) ?? .beginner
+        let seed = value(after: "--seed").flatMap(UInt64.init) ?? 42
+        let game = Game(seed: seed)
+        game.savesGames = false
+        let robot = Rehearsal(game, humans: people, directory: directory)
+        robot.photos = !arguments.contains("--blind")
+        if people == 1 && mode == .beginner && robot.photos { robot.opening() }
+        else { game.rehearse(mode: mode, races: Array([Race.octari, .tincan, .petalin, .hummock].prefix(people)), seed: seed) }
+        let begin = Date()
+        let finished = robot.play()
+        robot.run(5); robot.photo("11-finale")
+        if let s = game.state {
+            print("\(finished ? "finished" : "STOPPED") after \(s.round) rounds in \(Int(Date().timeIntervalSince(begin)))s; colony \(s.players.reduce(0) { $0 + $1.score }); \(s.ending?.title ?? "no ending")")
+            for p in s.players { print("  \(p.name) \(p.isAI ? "" : "(robot) ")$\(p.money) score \(p.score)") }
+        }
+        print("\(Int(robot.time / 60)) minutes of play"); print("walked into things for \(String(format: "%.1f", robot.stuckTotal)) s; \(robot.trouble.isEmpty ? "no trouble" : robot.trouble.joined(separator: ", "))")
+    }
+    exit(EXIT_SUCCESS)
+}
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
     let delegate = AppDelegate()
+    if arguments.contains("--mute") { Jukebox.shared.muted = true }
+    if arguments.contains("--smoke") {
+        Jukebox.shared.muted = true
+        delegate.onReady = { stage in
+            // Press Space twice through the real event queue: title, setup, cast.
+            func press(_ code: UInt16, at time: Double) {
+                for (kind, delay) in [(NSEvent.EventType.keyDown, 0.0), (.keyUp, 0.1)] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + time + delay) {
+                        NSApp.postEvent(NSEvent.keyEvent(with: kind, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: stage.window!.windowNumber,
+                                                         context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: code)!, atStart: false)
+                    }
+                }
+            }
+            print("window \(stage.window!.windowNumber)"); fflush(stdout)
+            press(49, at: 2); press(49, at: 3.5)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                print(String(format: "smoke test %@: %d frames in 6 s, slowest %.0f ms, screen %@, music level %.3f", stage.game.screen == .cast ? "OK" : "FAILED", stage.frames, stage.slowest * 1000, "\(stage.game.screen)", Jukebox.shared.heard))
+                exit(stage.game.screen == .cast ? EXIT_SUCCESS : EXIT_FAILURE)
+            }
+        }
+    }
     app.delegate = delegate
     app.run()
 }

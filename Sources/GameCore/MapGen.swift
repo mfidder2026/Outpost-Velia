@@ -9,13 +9,16 @@ public enum MapGen {
     public static let townRows = 2...3
     public static let townCols = 3...4
 
-    /// River plots: prime Grain land, no mining allowed.
-    public static let riverPlots: Set<Int> = [
+    // Terrain is laid out by grid cell (`row * columns + col`), not by plot
+    // id: ids follow the snake sweep and skip the town.
+
+    /// River cells: prime Grain land, no mining allowed.
+    public static let riverCells: Set<Int> = [
         1 * columns + 6, 2 * columns + 6, 3 * columns + 6, 4 * columns + 6,
     ]
 
-    /// Mountain plots: prime Ferrite land.
-    public static let mountainPlots: Set<Int> = [
+    /// Mountain cells: prime Ferrite land.
+    public static let mountainCells: Set<Int> = [
         0, 1, columns + 0,                 // top-left cluster
         5 * columns + 0, 5 * columns + 1,  // bottom-left cluster
         4 * columns + 7, 5 * columns + 6, 5 * columns + 7, // bottom-right
@@ -40,9 +43,10 @@ public enum MapGen {
     public static func generate(mode: GameMode, rng: inout RNG) -> [Plot] {
         let positions = plotPositions()
         var plots = positions.enumerated().map { index, position in
+            let cell = position.row * columns + position.col
             let terrain: Terrain
-            if riverPlots.contains(index) { terrain = .river }
-            else if mountainPlots.contains(index) { terrain = .mountain }
+            if riverCells.contains(cell) { terrain = .river }
+            else if mountainCells.contains(cell) { terrain = .mountain }
             else { terrain = .plains }
             return Plot(id: index, row: position.0, col: position.1, terrain: terrain)
         }
@@ -56,7 +60,7 @@ public enum MapGen {
     /// Tournament lumite: three "high" plots, ringed by "medium", then "low".
     /// River plots cannot be mined, so they never count as deposits.
     static func assignLumiteClusters(to plots: inout [Plot], rng: inout RNG) {
-        var candidates = plots.filter { $0.terrain != .river }.map(\.id)
+        let candidates = plots.filter { $0.terrain != .river }.map(\.id)
         let highs = Set(rng.shuffled(candidates).prefix(3))
 
         func neighbors(of id: Int) -> [Int] {

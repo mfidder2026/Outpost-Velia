@@ -75,12 +75,12 @@ public enum GameMode: String, Codable, CaseIterable, Sendable {
 
     public var totalRounds: Int { self == .beginner ? 6 : 12 }
 
-    /// Claim-cursor / auction-cursor speed in plots per second.
+    /// Claim-cursor speed in plots per second.
     public var cursorSpeed: Double {
         switch self {
-        case .beginner: 1.0
-        case .standard: 1.5
-        case .tournament: 3.0
+        case .beginner: 2.2
+        case .standard: 3.0
+        case .tournament: 4.5
         }
     }
 
@@ -99,51 +99,96 @@ public enum GameMode: String, Codable, CaseIterable, Sendable {
 
 // MARK: - Races
 
+/// The eight species that signed the Velia charter. Each has one talent.
 public enum Race: String, Codable, CaseIterable, Sendable, Identifiable {
-    case bumpkin, sage, tincan, ooze, stiltling, pouchie, raptor, finn
+    case hummock, lumoth, crustok, octari, tincan, petalin, axolu, stiltling
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .bumpkin: "Bumpkin"
-        case .sage: "Sage"
+        case .hummock: "Hummock"
+        case .lumoth: "Lumoth"
+        case .crustok: "Crustok"
+        case .octari: "Octari"
         case .tincan: "Tincan"
-        case .ooze: "Ooze"
+        case .petalin: "Petalin"
+        case .axolu: "Axolu"
         case .stiltling: "Stiltling"
-        case .pouchie: "Pouchie"
-        case .raptor: "Raptor"
-        case .finn: "Finn"
         }
     }
 
-    /// Handicap: the Bumpkin is for beginners, the Sage for experts.
-    public var moneyBonus: Int {
+    /// The settler of this species aboard the colony ship.
+    public var settlerName: String {
         switch self {
-        case .bumpkin: 600
-        case .sage: -400
-        default: 0
-        }
-    }
-
-    public var timeFactor: Double {
-        switch self {
-        case .bumpkin: 1.2
-        case .sage: 0.8
-        default: 1.0
+        case .hummock: "Bramble"
+        case .lumoth: "Nocti"
+        case .crustok: "Pinch"
+        case .octari: "Madame Oolu"
+        case .tincan: "Rivet"
+        case .petalin: "Fleurbelle"
+        case .axolu: "Gill"
+        case .stiltling: "Professor Lank"
         }
     }
 
     public var blurb: String {
         switch self {
-        case .bumpkin: "Friendly farm hand. Extra cash, extra time."
-        case .sage: "Austere philosopher. Less cash, less time."
-        case .tincan: "Rustic automaton. The AI favourite."
-        case .ooze: "Harmless gel that builds nonetheless."
-        case .stiltling: "Long legs, long workdays."
-        case .pouchie: "Carries everything, complains often."
-        case .raptor: "Fast, sharp, slightly unfriendly."
-        case .finn: "Amphibian pragmatist with gills for gold."
+        case .hummock: "A walking hill with a vegetable garden on its back. Has never been in a hurry."
+        case .lumoth: "Left home to find the brightest light in the galaxy. Keeps bumping into lamps."
+        case .crustok: "Retired pit boss. One claw for digging, one claw for pointing at people."
+        case .octari: "Ran three restaurants at once. Fired from all three for tasting everything."
+        case .tincan: "Won its own freedom in a card game. Still not sure what to do with it."
+        case .petalin: "Talks to crops. The crops talk back. They gossip."
+        case .axolu: "Generates a mild current when happy. Please do not hug near electronics."
+        case .stiltling: "Three eyes, two doctorates, zero common sense. Here for the Grummle."
         }
+    }
+
+    public var talentName: String {
+        switch self {
+        case .hummock: "Homebody"
+        case .lumoth: "Featherlight"
+        case .crustok: "Big Claw"
+        case .octari: "Eight Hands"
+        case .tincan: "Low Appetite"
+        case .petalin: "Green Thumb"
+        case .axolu: "Live Wire"
+        case .stiltling: "Grummle Expert"
+        }
+    }
+
+    public var talent: String {
+        switch self {
+        case .hummock: "Starts with $300 extra and has 20% more time. Great for your first game."
+        case .lumoth: "Walks 25% faster and is never slowed by water or mountains."
+        case .crustok: "Your first two Ferrite haulers dig up 1 extra each round."
+        case .octari: "Pays half price for hauler equipment."
+        case .tincan: "Needs 1 less Grain every round."
+        case .petalin: "Your first two Grain haulers grow 1 extra each round."
+        case .axolu: "Your first two Voltite haulers make 1 extra each round."
+        case .stiltling: "Earns double for every Grummle caught."
+        }
+    }
+
+    public var moneyBonus: Int { self == .hummock ? 300 : 0 }
+    public var timeFactor: Double { self == .hummock ? 1.2 : 1.0 }
+    public var walkFactor: Double { self == .lumoth ? 1.25 : 1.0 }
+    public var ignoresTerrain: Bool { self == .lumoth }
+    public var grummleFactor: Int { self == .stiltling ? 2 : 1 }
+    public var grainDiscount: Int { self == .tincan ? 1 : 0 }
+
+    /// The crop whose first two haulers yield one extra.
+    public var harvestTalent: Resource? {
+        switch self {
+        case .crustok: .ferrite
+        case .petalin: .grain
+        case .axolu: .voltite
+        default: nil
+        }
+    }
+
+    public func equipmentCost(_ resource: Resource) -> Int {
+        self == .octari ? (resource.equipmentCost / 2 + 4) / 5 * 5 : resource.equipmentCost
     }
 }
 
@@ -175,10 +220,18 @@ public enum AIDifficulty: String, Codable, CaseIterable, Sendable {
 public struct Hauler: Codable, Sendable, Hashable {
     public var type: Resource
     public var broken: Bool
+    /// What the owner paid for it; nil in saves from before this was tracked.
+    public var pricePaid: Int?
 
-    public init(type: Resource, broken: Bool = false) {
+    public init(type: Resource, broken: Bool = false, pricePaid: Int? = nil) {
         self.type = type
         self.broken = broken
+        self.pricePaid = pricePaid
+    }
+
+    /// The part of the owner's hauler investment this hauler accounts for.
+    public var investment: Int {
+        pricePaid ?? (Rules.haulerBasePrice + type.equipmentCost)
     }
 }
 
@@ -221,6 +274,10 @@ public struct Player: Codable, Sendable, Identifiable {
     public var surveyedPlots: Set<Int>
     public var seenEvents: Set<String>
     public var score: Int
+    /// What happened this round, for contracts and the ledger.
+    public var tally: RoundTally
+    public var contract: Contract?
+    public var contractStreak: Int
 
     public init(id: Int, name: String, race: Race, isAI: Bool, money: Int) {
         self.id = id
@@ -234,23 +291,25 @@ public struct Player: Codable, Sendable, Identifiable {
         self.surveyedPlots = []
         self.seenEvents = []
         self.score = 0
+        self.tally = RoundTally()
+        self.contract = nil
+        self.contractStreak = 0
     }
 
     public func amount(_ resource: Resource) -> Int { stock[resource] ?? 0 }
 
-    public static func == (lhs: Player, rhs: Player) -> Bool { lhs.id == rhs.id }
 }
 
 // MARK: - Rules constants
 
 public enum Rules {
-    public static let startingMoney = 500
+    public static let startingMoney = 700
     public static let landScorePerPlot = 500
     public static let ferriteCap = 50
     public static let haulerBasePrice = 100
     public static let haulerSpikePrice = 1000
-    public static let auctionStep = 25
-    public static let auctionSeconds = 20
+    public static let haulerResale = 50
+    public static let landAnchorPrice = 130
     public static let baseBuildTime: Double = 45
     public static let grummleBounty: [(minRound: Int, bounty: Int)] = [
         (1, 100), (4, 200), (8, 300), (12, 400),
@@ -272,11 +331,14 @@ public enum Rules {
     }
 
     public static func grummleBounty(round: Int) -> Int {
-        grummleBounty.first { round >= $0.minRound }?.bounty ?? 100
+        grummleBounty.last { round >= $0.minRound }?.bounty ?? 100
     }
 
     /// Value the colony ledger assigns to one unit of a resource.
     public static func valuation(_ resource: Resource, marketPrices: [Resource: Int]) -> Int {
         marketPrices[resource] ?? resource.depotSellPrice
     }
+
+    /// Most units of a crop the weather allows on one plot.
+    public static let maxYield = 8
 }
