@@ -30,13 +30,16 @@ final class Rehearsal {
 
     func photo(_ name: String) {
         guard photos, taken.insert(name).inserted else { return }
+        Darkroom.write(picture(CGSize(width: 1440, height: 900)), directory + "/\(name).png")
+    }
+    private func picture(_ small: CGSize) -> NSImage {
         let size = CGSize(width: 1440, height: 900)
         let back = Darkroom.picture(game.scene, game.camera, size)
         let renderer = ImageRenderer(content: HUD(game: game).frame(width: size.width, height: size.height))
         let front = renderer.nsImage
-        Darkroom.write(Canvas.image(Int(size.width), Int(size.height), flipped: false) { _, s in
+        return Canvas.image(Int(small.width), Int(small.height), flipped: false) { _, s in
             back.draw(in: CGRect(origin: .zero, size: s)); front?.draw(in: CGRect(origin: .zero, size: s))
-        }, directory + "/\(name).png")
+        }
     }
 
     func run(_ seconds: Float) { var t: Float = 0; while t < seconds { step(); t += 1 / 60 } }
@@ -93,15 +96,53 @@ final class Rehearsal {
         case .build: build(s)
         case .harvest:
             hold([])
+            let round = s.round > 6 ? "-late" : ""
             switch game.harvestStage {
-            case .event: if let e = s.lastHarvest?.globalEvent, game.phaseSeconds > 1 { photo("08-event-\(e)") }; if game.phaseSeconds < 1.2 { return }; tap(0, .fire, rest: 2)
-            case .gather: if game.counted.count > 2 { photo("08-harvest") }
-            case .summary: photo("08-harvest-done"); tap(0, .fire, rest: 1.5)
+            case .intro: if game.phaseSeconds > 1 { photo("08-a-intro\(round)") }
+            case .event: if let e = game.event, game.eventOutcome != nil { photo("08-b-\(e)") }
+            case .gather: if let w = game.wave, w.total > 4 { photo("08-c-\(w.resource)\(round)") }
+            case .summary: if game.phaseSeconds > 1 { photo("08-d-results\(round)"); if game.event != nil { photo("08-d-results-\(game.event!)") }; tap(0, .fire, rest: 1.5) }
             }
         case .landAuction, .market: floor(s)
         case .ledger: hold([]); if game.ledgerTime > 2 { photo("10-ledger"); if s.round > 3 { photo("10-ledger-late") } }; if game.ledgerTime > 2.2 { tap(0, .fire, rest: 1) }
         case .gameOver: break
         }
+    }
+
+    /// Every disaster in turn, photographed as it unfolds.
+    func disasters(mode: GameMode, only: String?) {
+        let size = CGSize(width: 960, height: 600)
+        for event in GlobalEvent.allCases where only == nil || event.rawValue == only {
+            guard let (before, after) = Self.harvest(with: event, mode: mode) else { trouble.append("no \(event)"); continue }
+            game.rehearse(harvest: after, before: before)
+            var pictures: [NSImage] = [], began: Float = 0, seen = false
+            let start = time
+            while time - start < 60 {
+                step()
+                if game.harvestStage == .event {
+                    if !seen { seen = true; began = time }
+                    if time - began > 0.55 + Float(pictures.count) * 1.0 && pictures.count < 8 { pictures.append(picture(size)) }
+                } else if seen && game.harvestStage == .gather && pictures.count < 11 && game.wave!.total > 3 { pictures.append(picture(size)); run(0.9) }
+                if game.harvestStage == .summary { run(1); pictures.append(picture(size)); break }
+            }
+            print("\(event): \(String(format: "%.1f", time - start)) s in all; \(game.eventOutcome ?? "-")")
+            Darkroom.sheet(pictures, columns: 3, size, to: directory + "/\(event).png")
+        }
+    }
+
+    /// Looks for a game where this event happens in round 4 or later.
+    static func harvest(with event: GlobalEvent, mode: GameMode) -> (GameState, GameState)? {
+        for seed in UInt64(1)...40 {
+            var s = GameState(mode: mode, humanRaces: [], aiDifficulty: .normal, seed: seed)
+            while !(s.round >= min(5, s.totalRounds - 1) && s.phase == .build) && s.phase != .gameOver { GameSimulator.step(&s, 0.1) }
+            while s.phase == .build && !(s.build?.turn == nil && s.build!.turnIndex >= s.build!.turnOrder.count) { GameSimulator.step(&s, 0.1) }
+            guard s.phase == .build else { continue }
+            for luck in UInt64(1)...60 {
+                var t = s; t.rng = RNG(seed: luck); t.continueBuild()
+                if t.phase == .harvest, t.lastHarvest?.globalEvent == event, event != .meteorImpact && event != .gammaBurst || t.lastHarvest?.struckPlot != nil { return (s, t) }
+            }
+        }
+        return nil
     }
 
     private func floor(_ s: GameState) {

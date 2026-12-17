@@ -63,6 +63,8 @@ public enum RulesEngine {
         public var resource: Resource
         public var amount: Int
         public var stalled: Bool
+        /// What it would have been without the event of this round.
+        public var normal: Int?
     }
 
     public struct PlayerHarvest: Codable, Sendable {
@@ -72,6 +74,8 @@ public enum RulesEngine {
         public var stalledHaulers: [Int]
         public var spoiled: [Resource: Int]
         public var voltiteUsed: Int
+        /// Taken by raiders, after the harvest was in.
+        public var stolen: [Resource: Int]?
     }
 
     public struct HarvestReport: Codable, Sendable {
@@ -79,6 +83,10 @@ public enum RulesEngine {
         public var globalEvent: GlobalEvent?
         /// The plot a meteor hit or a hauler ran away from.
         public var struckPlot: Int?
+        /// The trade of the hauler that was lost there.
+        public var lostHauler: Resource?
+        /// Whose farms the Snackwings picked.
+        public var victim: Int?
         public var perPlayer: [PlayerHarvest]
         public var yields: [PlotYield]
         public var colonyCollapsed: Bool
@@ -93,9 +101,10 @@ public enum RulesEngine {
         // 1) Global event (never in the final round: colony ship returns).
         var event: GlobalEvent?
         var struck: Int?
+        let before = state
         if round > 1 && round < state.totalRounds {
             event = EventTable.rollGlobalEvent(state: &state, rng: &rng)
-            if let event { struck = EventTable.applyGlobal(event, to: &state, rng: &rng) }
+            if let event, !event.followsHarvest { struck = EventTable.applyGlobal(event, to: &state, rng: &rng) }
         }
         let leader = state.ranking().first
 
@@ -107,30 +116,31 @@ public enum RulesEngine {
             var produced: [Resource: Int] = [:]
             var talentLeft = 2
 
-            func yield(of plot: Plot, _ type: Resource) -> Int {
+            func yield(of plot: Plot, _ type: Resource) -> (amount: Int, normal: Int) {
                 var amount = baseQuality(type, terrain: plot.terrain, lumiteQuality: plot.lumiteQuality)
-                if type == .lumite && amount == 0 { return 0 } // no deposit, nothing to mine
+                if type == .lumite && amount == 0 { return (0, 0) } // no deposit, nothing to mine
                 amount += rng.next(int: 2) + scaleBonus(plot: plot, plots: state.plots)
                     + learningBonus(playerID: pid, type: type, plots: state.plots)
                 if race.harvestTalent == type && talentLeft > 0 {
                     amount += 1
                     talentLeft -= 1
                 }
+                let normal = min(Rules.maxYield, max(0, amount))
                 switch (event, type) {
                 case (.solarFlare, .voltite), (.causticShowers, .grain): amount += 1
                 case (.causticShowers, .voltite), (.tremors, .ferrite), (.tremors, .lumite): amount /= 2
                 case (.locustSwarm, .grain) where pid == leader && rng.chance(40): amount = 0
                 default: break
                 }
-                return min(Rules.maxYield, max(0, amount))
+                return (min(Rules.maxYield, max(0, amount)), normal)
             }
 
             // Voltite first: it powers everything else.
             for plot in state.plots where plot.owner == pid {
                 guard let hauler = plot.hauler, !hauler.broken, hauler.type == .voltite else { continue }
-                let amount = yield(of: plot, .voltite)
+                let (amount, normal) = yield(of: plot, .voltite)
                 produced[.voltite, default: 0] += amount
-                yields.append(.init(plotID: plot.id, resource: .voltite, amount: amount, stalled: false))
+                yields.append(.init(plotID: plot.id, resource: .voltite, amount: amount, stalled: false, normal: normal))
             }
 
             // Everything else needs one voltite per hauler.
@@ -146,9 +156,9 @@ public enum RulesEngine {
             for plot in nonVoltite {
                 let type = plot.hauler!.type
                 let isStalled = stalled.contains(plot.id)
-                let amount = isStalled ? 0 : yield(of: plot, type)
+                let (amount, normal) = isStalled ? (0, 0) : yield(of: plot, type)
                 if amount > 0 { produced[type, default: 0] += amount }
-                yields.append(.init(plotID: plot.id, resource: type, amount: amount, stalled: isStalled))
+                yields.append(.init(plotID: plot.id, resource: type, amount: amount, stalled: isStalled, normal: normal))
             }
 
             var stock = state.players[pid].stock
@@ -180,12 +190,25 @@ public enum RulesEngine {
                                          spoiled: spoiled, voltiteUsed: voltiteUsed))
         }
 
+        // Raiders wait politely until the harvest is in, then take the lot.
+        if let event, event.followsHarvest {
+            let had = state.players.map(\.stock)
+            struck = EventTable.applyGlobal(event, to: &state, rng: &rng)
+            for i in reports.indices {
+                let pid = reports[i].playerID
+                let gone = had[pid].compactMapValues { $0 > 0 ? $0 : nil }.filter { state.players[pid].amount($0.key) < $0.value }
+                if !gone.isEmpty { reports[i].stolen = gone.reduce(into: [:]) { $0[$1.key] = $1.value - state.players[pid].amount($1.key) } }
+            }
+        }
+
         // 4) Colony collapse: nobody anywhere has grain AND voltite.
         let totalGrain = state.players.reduce(0) { $0 + $1.amount(.grain) } + (state.depotStock[.grain] ?? 0)
         let totalVoltite = state.players.reduce(0) { $0 + $1.amount(.voltite) } + (state.depotStock[.voltite] ?? 0)
         let collapsed = totalGrain == 0 && totalVoltite == 0
 
         let report = HarvestReport(round: round, globalEvent: event, struckPlot: struck,
+                                   lostHauler: struck.flatMap { before.plots[$0].hauler?.type },
+                                   victim: event == .locustSwarm ? leader : nil,
                                    perPlayer: reports, yields: yields.sorted { $0.plotID < $1.plotID },
                                    colonyCollapsed: collapsed)
         state.rng = rng

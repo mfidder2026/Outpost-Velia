@@ -198,7 +198,7 @@ struct HelpView: View {
                     VStack(alignment: .leading, spacing: 18) {
                         step("1", "Claim land", "A frame hops over the map. Press Fire when it is on the plot you want. River land is best for Grain, mountains for Ferrite, plains for Voltite.", .go)
                         step("2", "Build", "Walk into a shop to buy a hauler, lead it to your plot and press Fire. End your turn at the Saloon: the earlier you get there, the more it pays.", .sky)
-                        step("3", "Harvest", "Every hauler produces. All of them need 1 Voltite, except the Voltite ones. Neighbouring plots with the same crop yield extra.", Color(hex: 0xFF8A3D))
+                        step("3", "Production", "Watch your plots fill up. Haulers need 1 Voltite each, except the Voltite ones. From round 2 on, look out for quakes, meteors and raiders.", Color(hex: 0xFF8A3D))
                     }
                     VStack(alignment: .leading, spacing: 18) {
                         step("4", "Trade by walking", "Where you stand is your price. Buyers walk right to offer more, sellers walk left to ask less. Meet somebody and goods change hands. The Depot waits at both ends.", .stop)

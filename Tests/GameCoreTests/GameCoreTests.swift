@@ -165,6 +165,84 @@ final class GameCoreTests: XCTestCase {
         XCTAssertEqual(grain(.crustok), grain(.octari))
     }
 
+    // MARK: - Events
+
+    /// The moment before a harvest in round 5, and that harvest with the wanted event.
+    private func harvest(with event: GlobalEvent, mode: GameMode = .standard) throws -> (before: GameState, after: GameState) {
+        for seed in UInt64(1)...30 {
+            var s = GameState(mode: mode, humanRaces: [], aiDifficulty: .normal, seed: seed)
+            while !(s.round == 5 && s.phase == .build) && s.phase != .gameOver { GameSimulator.step(&s, 0.1) }
+            while s.phase == .build && !(s.build?.turn == nil && s.build!.turnIndex >= s.build!.turnOrder.count) { GameSimulator.step(&s, 0.1) }
+            for luck in UInt64(1)...80 {
+                var t = s; t.rng = RNG(seed: luck); t.continueBuild()
+                if t.phase == .harvest, t.lastHarvest?.globalEvent == event { return (s, t) }
+            }
+        }
+        throw XCTSkip("no game with \(event)")
+    }
+
+    func testRaidersTakeTheHarvestToo() throws {
+        let (before, after) = try harvest(with: .raiderShip)
+        let report = try XCTUnwrap(after.lastHarvest)
+        XCTAssertGreaterThan(report.perPlayer.reduce(0) { $0 + ($1.produced[.ferrite] ?? 0) }, 0)
+        for h in report.perPlayer {
+            XCTAssertEqual(after.players[h.playerID].amount(.ferrite), 0)
+            let had = before.players[h.playerID].amount(.ferrite) + (h.produced[.ferrite] ?? 0) - (h.spoiled[.ferrite] ?? 0)
+            XCTAssertEqual(h.stolen?[.ferrite] ?? 0, had)
+            XCTAssertNil(h.stolen?[.grain])
+        }
+        XCTAssertEqual(after.depotStock[.ferrite], 0)
+    }
+
+    func testReportKnowsWhatAnEventCost() throws {
+        for event in [GlobalEvent.tremors, .solarFlare, .causticShowers] {
+            let report = try XCTUnwrap(harvest(with: event).after.lastHarvest)
+            for y in report.yields where !y.stalled {
+                let normal = try XCTUnwrap(y.normal)
+                switch (event, y.resource) {
+                case (.tremors, .ferrite), (.causticShowers, .voltite): XCTAssertEqual(y.amount, normal / 2)
+                case (.solarFlare, .voltite), (.causticShowers, .grain): XCTAssertEqual(y.amount, min(Rules.maxYield, normal + 1))
+                default: XCTAssertEqual(y.amount, normal)
+                }
+            }
+        }
+    }
+
+    func testLostHaulersAreNamedInTheOutcome() throws {
+        for event in [GlobalEvent.meteorImpact, .gammaBurst] {
+            let (before, after) = try harvest(with: event)
+            let report = try XCTUnwrap(after.lastHarvest), plot = try XCTUnwrap(report.struckPlot)
+            XCTAssertEqual(report.lostHauler, before.plots[plot].hauler?.type)
+            XCTAssertNil(after.plots[plot].hauler)
+            XCTAssertFalse(report.yields.contains { $0.plotID == plot })
+            let line = try XCTUnwrap(EventTable.outcome(report, state: after))
+            XCTAssertTrue(line.contains(before.players[before.plots[plot].owner!].name), line)
+        }
+    }
+
+    func testEveryEventHasAnOutcome() throws {
+        for event in GlobalEvent.allCases {
+            let after = try harvest(with: event).after
+            XCTAssertFalse(try XCTUnwrap(EventTable.outcome(XCTUnwrap(after.lastHarvest), state: after)).isEmpty)
+        }
+    }
+
+    /// Games saved by version 2.0 have none of the new details.
+    func testOlderSavesStillOpen() throws {
+        let after = try harvest(with: .raiderShip).after
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("velia-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try after.save(to: url)
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var report = try XCTUnwrap(root["lastHarvest"] as? [String: Any])
+        for key in ["lostHauler", "victim"] { report[key] = nil }
+        report["yields"] = (report["yields"] as? [[String: Any]])?.map { $0.filter { $0.key != "normal" } }
+        report["perPlayer"] = (report["perPlayer"] as? [[String: Any]])?.map { $0.filter { $0.key != "stolen" } }
+        root["lastHarvest"] = report
+        try JSONSerialization.data(withJSONObject: root).write(to: url)
+        XCTAssertEqual(try GameState.load(from: url).round, after.round)
+    }
+
     // MARK: - Trading floor
 
     /// Two humans and two computer settlers at an open goods floor, with the

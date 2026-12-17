@@ -22,14 +22,14 @@ struct PlayView: View {
             }
         }
     }
-    private var showsPlayers: Bool { ![.ledger, .gameOver, .briefing, .landClaim].contains(s.phase) }
+    private var showsPlayers: Bool { !(s.phase == .harvest && [.event, .summary].contains(game.harvestStage)) && ![.ledger, .gameOver, .briefing, .landClaim].contains(s.phase) }
 }
 
 /// Round, phase and the way out.
 struct TopBar: View {
     @ObservedObject var game: Game
     var s: GameState
-    private let phases: [(String, [Phase])] = [("Land", [.landClaim, .landAuction]), ("Build", [.build]), ("Harvest", [.harvest]), ("Market", [.market]), ("Ledger", [.ledger])]
+    private let phases: [(String, [Phase])] = [("Land", [.landClaim, .landAuction]), ("Build", [.build]), ("Production", [.harvest]), ("Market", [.market]), ("Ledger", [.ledger])]
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             HStack(spacing: 14) {
@@ -42,7 +42,7 @@ struct TopBar: View {
                 }
             }.padding(.horizontal, 22).padding(.vertical, 11).card(corner: 26)
             Spacer()
-            if s.phase != .build { ForEach(0..<game.humans, id: \.self) { ContractCard(p: s.players[$0], people: game.humans) } }
+            if s.phase != .build && (s.phase != .harvest || game.harvestStage == .summary) { ForEach(0..<game.humans, id: \.self) { ContractCard(p: s.players[$0], people: game.humans) } }
             Button(action: { game.escape() }) { Text("II").font(.round(22, .black)).frame(width: 52, height: 50).card(corner: 18) }.buttonStyle(PlainPress())
         }.padding(.horizontal, 24).padding(.top, 25)
     }
@@ -76,7 +76,7 @@ struct PlayerStrip: View {
     @ObservedObject var game: Game
     var s: GameState
     var body: some View {
-        HStack(spacing: 14) { ForEach(s.players) { p in PlayerCard(s: s, p: p, active: active(p.id), gathered: game.counted[p.id], harvest: s.phase == .harvest) } }
+        HStack(spacing: 14) { ForEach(s.players) { p in PlayerCard(s: s, p: p, active: active(p.id), gathered: game.counted[p.id], stolen: game.stolen(p.id), harvest: s.phase == .harvest) } }
     }
     private func active(_ id: Int) -> Bool {
         if s.phase == .build { return s.build?.turn?.playerID == id }
@@ -91,6 +91,7 @@ struct PlayerCard: View {
     var p: Player
     var active: Bool
     var gathered: [Resource: Int]?
+    var stolen: [Resource: Int] = [:]
     var harvest: Bool
     var body: some View {
         HStack(spacing: 12) {
@@ -106,7 +107,9 @@ struct PlayerCard: View {
                         let have = p.amount(r), need = s.need(of: r, playerID: p.id)
                         HStack(spacing: 1) {
                             Goods(r: r, size: 29)
-                            if harvest {
+                            if harvest, let n = stolen[r], n > 0 {
+                                Text("−\(n)").font(.round(22, .black)).foregroundStyle(Color.stop)
+                            } else if harvest {
                                 Text((gathered?[r] ?? 0) > 0 ? "+\(gathered![r]!)" : "–").font(.round(19, .black)).foregroundStyle((gathered?[r] ?? 0) > 0 ? Color.go : .soft)
                             } else {
                                 Text("\(have)").font(.round(20, .black)).foregroundStyle(have < need ? Color.stop : .ink)
@@ -314,31 +317,103 @@ struct HarvestView: View {
     @ObservedObject var game: Game
     var s: GameState
     var body: some View {
-        VStack {
-            if game.harvestStage == .event, let e = s.lastHarvest?.globalEvent {
-                let spec = EventTable.spec(e)
-                VStack(spacing: 10) {
-                    Text(spec.title).font(.round(50, .black)).foregroundStyle(Color(hex: 0xD9480F))
-                    Text(spec.text).font(.round(26, .bold)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    Text(spec.effect).font(.round(27, .black)).foregroundStyle(.white).padding(.horizontal, 24).padding(.vertical, 8).background(Capsule().fill(Color.ink)).padding(.top, 4)
-                }.frame(width: 700).padding(32).card(corner: 36).padding(.top, 120)
-            } else {
-                if game.harvestStage == .summary { Text("The harvest is in!").font(.round(54, .black)).foregroundStyle(.white).outlined(3.5).padding(.top, 96); notes }
+        VStack(spacing: 0) {
+            switch game.harvestStage {
+            case .intro: intro
+            case .event: EmptyView()
+            case .gather: if let w = game.wave { counter(w).padding(.top, 88) }
+            case .summary: Text("The harvest is in!").font(.round(46, .black)).foregroundStyle(.white).outlined(3.5).padding(.top, 84)
             }
             Spacer()
-            Chunky(title: game.harvestStage == .summary ? "To the market" : "Skip", key: "SPACE", color: game.harvestStage == .summary ? .go : .soft, size: game.harvestStage == .summary ? 30 : 20) { game.advance() }.padding(.bottom, 136)
+            if game.harvestStage == .summary { results.padding(.bottom, 22) }
+            else if game.harvestStage == .event { if let e = game.event { news(e).padding(.bottom, 22) } }
+            else if game.harvestStage == .gather {
+                faster.padding(.bottom, 132)
+            }
         }
     }
-    @ViewBuilder private var notes: some View {
-        let lines = (s.lastHarvest?.perPlayer ?? []).filter { $0.playerID < game.humans }.flatMap { h -> [(String, Bool)] in
-            let who = game.humans > 1 ? "\(s.players[h.playerID].name): " : ""
-            var out: [(String, Bool)] = []
-            if !h.stalledHaulers.isEmpty { out.append((who + "\(h.stalledHaulers.count) hauler\(h.stalledHaulers.count == 1 ? "" : "s") stood still without Voltite", false)) }
-            for r in Resource.allCases { if let n = h.spoiled[r], n > 0 { out.append((who + "\(n) \(r.displayName) spoiled in storage", false)) } }
-            if h.voltiteUsed > 0 { out.append((who + "\(h.voltiteUsed) Voltite went into the haulers", true)) }
-            return out
+
+    private var intro: some View {
+        let n = s.lastHarvest?.yields.count ?? 0
+        return VStack(spacing: 2) {
+            Text("Production!").font(.round(96, .black)).foregroundStyle(Color.sun).outlined(5)
+            Text(n == 0 ? "Nobody has a hauler at work yet" : n == 1 ? "One brave hauler goes to work" : "\(n) haulers go to work").font(.round(32, .black)).foregroundStyle(.white).outlined(3)
+        }.padding(.top, 150)
+    }
+
+    private func counter(_ w: (resource: Resource, total: Int)) -> some View {
+        HStack(spacing: 18) {
+            Goods(r: w.resource, size: 62)
+            Text(w.resource.displayName).font(.round(38, .black))
+            Text("\(w.total)").font(.round(46, .black)).foregroundStyle(Color.go).frame(minWidth: 64)
+        }.padding(.horizontal, 30).padding(.vertical, 6).card(corner: 32)
+    }
+
+    /// A headline along the bottom, so the map stays free for the disaster itself.
+    private func news(_ e: GlobalEvent) -> some View {
+        let spec = EventTable.spec(e), good = e == .solarFlare, mixed = e == .causticShowers
+        return HStack(alignment: .center, spacing: 24) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(spec.title).font(.round(42, .black)).foregroundStyle(good ? Color(hex: 0xC97F00) : Color(hex: 0xD9480F)).lineLimit(1).fixedSize()
+                Text(spec.text).font(.round(21, .bold)).foregroundStyle(Color.soft).frame(width: 640, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(game.eventOutcome ?? spec.effect).font(.round(25, .black)).foregroundStyle(.white).multilineTextAlignment(.center).frame(width: 350).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 18).padding(.vertical, 14).background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(game.eventOutcome == nil ? Color.ink : (good ? .go : mixed ? Color(hex: 0xB86E00) : .stop)))
+            faster
+        }.padding(.leading, 30).padding(.trailing, 20).padding(.vertical, 16).card(corner: 34)
+    }
+
+    private var faster: some View {
+        Chunky(title: game.hurrying ? "Hurrying" : "Faster", key: game.hurrying ? nil : "SPACE", color: .soft, size: 20) { game.advance() }
+    }
+
+    // MARK: Results
+
+    private var results: some View {
+        VStack(spacing: 14) {
+            if let line = game.eventOutcome, let e = game.event {
+                (Text(EventTable.spec(e).title).foregroundColor(.sun) + Text("   " + line).foregroundColor(.white)).font(.round(21, .black)).lineLimit(1)
+                    .padding(.horizontal, 24).padding(.vertical, 9).background(Capsule().fill(Color.ink))
+            }
+            HStack(alignment: .bottom, spacing: 14) { ForEach(s.players) { column($0) } }
+            Chunky(title: "To the market", key: "SPACE", size: 27) { game.advance() }
         }
-        if !lines.isEmpty { VStack(spacing: 6) { ForEach(Array(lines.prefix(5).enumerated()), id: \.offset) { _, l in Text(l.0).font(.round(21, .bold)).foregroundStyle(l.1 ? Color.ink : .stop) } }.padding(.horizontal, 26).padding(.vertical, 13).card(corner: 24) }
+    }
+
+    private func column(_ p: Player) -> some View {
+        let h = s.lastHarvest?.perPlayer.first { $0.playerID == p.id }
+        let goods = Resource.allCases.filter { $0 != .lumite || s.mode.hasLumite }
+        let stalled = h?.stalledHaulers.count ?? 0
+        return VStack(spacing: 7) {
+            HStack(spacing: 11) {
+                Face(race: p.race, player: p.id, size: 54)
+                Text(p.name).font(.round(21, .black)).lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 0)
+                Text("in stock").font(.round(16, .bold)).foregroundStyle(Color.soft).fixedSize()
+            }
+            ForEach(goods) { r in
+                let made = h?.produced[r] ?? 0, have = p.amount(r), short = have < s.need(of: r, playerID: p.id)
+                HStack(spacing: 8) {
+                    Goods(r: r, size: 34)
+                    Text(made > 0 ? "+\(made)" : "–").font(.round(27, .black)).foregroundStyle(made > 0 ? Color.go : .soft).lineLimit(1).fixedSize().frame(width: 58, alignment: .leading)
+                    Text(losses(h, r)).font(.round(16, .bold)).foregroundStyle((h?.stolen?[r] ?? 0) + (h?.spoiled[r] ?? 0) > 0 ? Color.stop : .soft).lineLimit(1).minimumScaleFactor(0.85)
+                    Spacer(minLength: 0)
+                    Text("\(have)").font(.round(23, .black)).foregroundStyle(short ? .white : Color.ink).frame(minWidth: 30).padding(.horizontal, 8).padding(.vertical, 2)
+                        .background(Capsule().fill(short ? Color.stop : .sand))
+                }.frame(height: 37)
+            }
+            Text(stalled > 0 ? "\(stalled) hauler\(stalled == 1 ? "" : "s") without power" : " ").font(.round(16, .black)).foregroundStyle(Color.stop)
+        }.padding(.horizontal, 15).padding(.top, 13).padding(.bottom, 8).frame(width: 334).card(corner: 28, edge: .player(p.id))
+    }
+
+    /// Where the rest of it went.
+    private func losses(_ h: RulesEngine.PlayerHarvest?, _ r: Resource) -> String {
+        guard let h else { return "" }
+        var out: [String] = []
+        if let n = h.stolen?[r], n > 0 { out.append("−\(n) stolen") }
+        if r == .voltite && h.voltiteUsed > 0 { out.append("−\(h.voltiteUsed) used") }
+        if let n = h.spoiled[r], n > 0 { out.append("−\(n) spoiled") }
+        return out.joined(separator: " ")
     }
 }
 

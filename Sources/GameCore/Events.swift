@@ -10,6 +10,9 @@ public enum GlobalEvent: String, Codable, CaseIterable, Sendable {
     case meteorImpact     // destroys a hauler, creates a rich lumite plot
     case gammaBurst       // a middle-ranked hauler runs away crazy
     case raiderShip       // steals all ferrite (or lumite in tournament)
+
+    /// Most events spoil (or bless) the harvest; these wait until it is in.
+    public var followsHarvest: Bool { self == .raiderShip || self == .depotFire }
 }
 
 public struct GlobalEventSpec: Sendable {
@@ -55,7 +58,7 @@ public enum EventTable {
               effect: "One hauler lost"),
         .init(event: .raiderShip, chance: 7, maxOccurrences: 1, title: "The Magpie Fleet",
               text: "Raiders with excellent manners and no morals vacuum up anything shiny.",
-              effect: "All shiny cargo stolen"),
+              effect: "They take every last piece"),
     ]
 
     public static func spec(_ event: GlobalEvent) -> GlobalEventSpec {
@@ -110,6 +113,43 @@ public enum EventTable {
             for i in state.players.indices { state.players[i].stock[stolen] = 0 }
             state.depotStock[stolen] = 0
             return nil
+        }
+    }
+
+    /// What an event really did, with names and numbers. Nobody is "you" in
+    /// GameCore; the interface names the settlers.
+    public static func outcome(_ report: RulesEngine.HarvestReport, state: GameState) -> String? {
+        guard let event = report.globalEvent else { return nil }
+        func change(_ r: Resource) -> Int { report.yields.filter { $0.resource == r }.reduce(0) { $0 + $1.amount - ($1.normal ?? $1.amount) } }
+        func signed(_ n: Int, _ r: Resource) -> String { "\(n < 0 ? "−" : "+")\(abs(n)) \(r.displayName)" }
+        func owner(_ plot: Int) -> String { state.plots[plot].owner.map { state.players[$0].name } ?? "The colony" }
+        switch event {
+        case .tremors:
+            let lost = [Resource.ferrite, .lumite].map { ($0, change($0)) }.filter { $0.1 != 0 }
+            return lost.isEmpty ? "No mines, no damage" : lost.map { signed($0.1, $0.0) }.joined(separator: ", ") + " for the miners"
+        case .locustSwarm:
+            guard let victim = report.victim else { return nil }
+            let name = state.players[victim].name, eaten = -change(.grain)
+            return eaten > 0 ? "\(name) loses \(eaten) Grain" : "\(name) is lucky: nothing eaten"
+        case .solarFlare:
+            let n = change(.voltite)
+            return n > 0 ? "\(signed(n, .voltite)) for the collectors" : "Nobody had a collector out"
+        case .causticShowers:
+            let parts = [Resource.grain, .voltite].map { ($0, change($0)) }.filter { $0.1 != 0 }
+            return parts.isEmpty ? "Nobody got wet" : parts.map { signed($0.1, $0.0) }.joined(separator: ", ")
+        case .depotFire:
+            return "The Depot has nothing left to sell"
+        case .meteorImpact:
+            guard let plot = report.struckPlot, let type = report.lostHauler else { return "It missed everybody" }
+            let gift = state.mode.hasLumite && state.plots[plot].lumiteQuality > 0 && state.plots[plot].terrain != .river
+            return "\(owner(plot)) loses a \(type.displayName) hauler" + (gift ? ", but the crater is full of Lumite" : "")
+        case .gammaBurst:
+            guard let plot = report.struckPlot, let type = report.lostHauler else { return "It changed its mind and came back" }
+            return "\(owner(plot)) loses a \(type.displayName) hauler"
+        case .raiderShip:
+            let type: Resource = state.mode.pirateTargetsLumite ? .lumite : .ferrite
+            let total = report.perPlayer.reduce(0) { $0 + ($1.stolen?[type] ?? 0) }
+            return total > 0 ? "\(total) \(type.displayName) stolen. Nobody has any left" : "Nobody had any \(type.displayName). They left a polite note"
         }
     }
 

@@ -21,7 +21,10 @@ final class World {
     private(set) var settlers: [Creature] = []
     private(set) var spots: [Spot] = []
     private var obstacles: [(SIMD2<Float>, Float)] = []
-    private var plotViews: [PlotView] = []
+    private(set) var plotViews: [PlotView] = []
+    private(set) lazy var harvest = HarvestShow(self)
+    /// How hard the houses are wobbling, 0...1.
+    var quake: Float = 0
     private let frame = SCNNode()
     private let grummle = Critters.grummle()
     private var grummleUp: Float = 0
@@ -119,7 +122,8 @@ final class World {
         }
         // A few lone trees on the map, always in the corner of a plot.
         for (i, p) in [SIMD2<Float>(-12.1, -5.6), SIMD2(-7.7, 12.2), SIMD2(2.8, -12.2), SIMD2(7.3, 2.6), SIMD2(17.3, -12.6), SIMD2(-17.4, 2.3), SIMD2(2.4, 12.7), SIMD2(-2.7, -7.8), SIMD2(17.6, -2.6), SIMD2(-12.6, 7.4), SIMD2(7.6, -7.9)].enumerated() {
-            woods.add(trees[i % 5], at: Terrain3D.ground(p), heading: Float(i), scale: 0.62, stiff: 0.28)
+            let centre = SIMD2((p.x / 5).rounded(.down) * 5 + 2.5, (p.y / 5).rounded(.down) * 5 + 2.5)
+            woods.add(trees[i % 5], at: Terrain3D.ground(centre + SIMD2(1.9, -1.9)), heading: Float(i), scale: 0.55, stiff: 0.28)
         }
         let wind = """
         #pragma body
@@ -390,6 +394,7 @@ final class World {
             effects[i].step(effects[i].node, effects[i].age / effects[i].life)
             if effects[i].age >= effects[i].life { effects[i].node.removeFromParentNode(); effects.remove(at: i) }
         }
+        haven.simdEulerAngles = V3(0, 0, sin(clock * 31) * 0.016 * quake); town.simdEulerAngles = haven.simdEulerAngles
         eyeNow = follow(eyeNow, eye, glide, dt)
         targetNow = follow(targetNow, target, glide, dt)
         shake = follow(shake, 0, 3, dt)
@@ -443,39 +448,6 @@ final class World {
             node.simdScale = V3(repeating: max(0.01, s))
         }
     }
-
-    /// One plot brings in its crop: goods hop out, with the count above.
-    func celebrate(_ yield: RulesEngine.PlotYield) {
-        let view = plotViews[yield.plotID]
-        let p = V3(view.centre.x, view.top, view.centre.y)
-        if yield.stalled { view.hauler?.mood = .sad; float("No power", at: p + V3(0, 1.6, 0), ink: 0xFFFFFF, plate: 0xD6455D, size: 0.85, life: 2.4); return }
-        view.hauler?.mood = .cheer
-        for i in 0..<yield.amount {
-            let a = Float(i) / Float(max(1, yield.amount)) * 2 * .pi
-            let goods = Props.goods(yield.resource)
-            let delay = Float(i) * 0.06
-            effect(goods, at: p, life: 1.7) { node, t in
-                let k = max(0, min(1, (t * 1.7 - delay) / 1.2))
-                node.simdPosition = p + V3(sin(a) * 1.2 * k, 0.5 + sin(k * .pi) * 2.6, cos(a) * 1.2 * k)
-                node.simdEulerAngles = V3(0, k * 6, 0)
-                node.simdScale = V3(repeating: max(0.01, min(1, k * 5) * (k > 0.85 ? (1 - k) / 0.15 : 1)) * 1.25)
-            }
-        }
-        float("+\(yield.amount)", at: p + V3(0, 2.0, 0), ink: 0x2B2140, plate: Paint.resource(yield.resource), size: 1.15, life: 2.2)
-    }
-    func settleHaulers() { plotViews.forEach { $0.hauler?.mood = .idle } }
-
-    /// A falling star for an unlucky hauler.
-    func meteor(on plot: Int) {
-        let view = plotViews[plot]
-        let p = V3(view.centre.x, view.top, view.centre.y)
-        let rock = SCNNode(geometry: SCNSphere(radius: 0.5))
-        rock.geometry!.materials = [Materials.glow(Paint.ns(0xFFB23D), 1.4)]
-        effect(rock, at: p, life: 0.9) { [weak self] node, t in
-            node.simdPosition = p + V3(-9, 22, -6) * (1 - t)
-            if t >= 1 { self?.puff(at: p, color: 0xFFB23D, count: 18, size: 0.55); self?.rumble(1.5) }
-        }
-    }
 }
 
 // MARK: - One plot of land
@@ -504,6 +476,17 @@ final class PlotView {
     }
 
     func hide(_ on: Bool) { root.isHidden = on }
+
+    /// Lets go of the hauler, for a dramatic exit. Its field goes with the next `show`.
+    func release() -> Creature? {
+        let h = hauler
+        h?.root.removeFromParentNode(); hauler = nil
+        return h
+    }
+    /// Crops nibbled down to the stalks; they grow back.
+    func graze() { grazed = true; grown = 1; field?.childNodes.first?.simdScale = V3(1, 0.12, 1) }
+    func regrow() { if grazed { grazed = false; grown = 0 } }
+    private var grazed = false
 
     func show(_ plot: Plot, state: GameState) {
         if owner != .some(plot.owner) { owner = .some(plot.owner); drawOutline(plot.owner) }

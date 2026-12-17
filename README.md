@@ -49,9 +49,10 @@ on how well the whole colony did.
 2. **Build.** Walk into a shop to buy a hauler, lead it to one of your plots
    and put it to work. Finish at the Saloon: the earlier, the better it pays.
    Catch the Grummle if you see one. Eating too little Grain costs you time.
-3. **Harvest.** Every hauler except the Voltite ones needs 1 Voltite to run.
-   Neighbouring plots with the same crop yield extra. And then there is the
-   weather.
+3. **Production.** Good by good, the units pile up on every plot and you see who
+   made what, what was used, spoiled or stolen, and what is left. Every hauler
+   except the Voltite ones needs 1 Voltite to run. Neighbouring plots with the
+   same crop yield extra. And then there is the rest of the planet, see below.
 4. **Market.** One good at a time. Buyers come in from the left, sellers from
    the right. Walk right to offer more, walk left to ask less. Meet, and goods
    change hands for as long as you stand together. The Depot has a window at
@@ -68,6 +69,22 @@ the reward grows.
 | Full year | 12 | Land auctions, hauler prices follow the Ferrite supply |
 | Crystal rush | 12 | Plus hidden Lumite to survey, dig and sell |
 
+### When things go wrong
+
+In about half of the rounds, but never in the first or the last one, something
+happens to everybody, and you see it happen on the map:
+
+| Event | What it does |
+|---|---|
+| Velia Rolls Over | An earthquake: mines yield half |
+| Snackwings! | A swarm eats some of the leader's Grain |
+| Double Sunrise | Every Voltite collector makes 1 extra |
+| Lemonade Rain | Farms grow 1 extra, collectors make half |
+| Incoming! | A meteor takes out a hauler, and may leave Lumite |
+| Hauler on the Loose | A hauler of a settler in the middle walks off |
+| Fire at the Depot | The Depot has nothing to sell |
+| The Magpie Fleet | Raiders take all Ferrite (Lumite in Crystal rush), this harvest included |
+
 ## Keys
 
 | Player | Move | Fire | Second |
@@ -78,9 +95,10 @@ the reward grows.
 | 4 | `I J K L` | `O` | `P` |
 
 `Second` surveys a plot or puts it up for auction, and sits out a market.
-`Esc` pauses and stops the clock, `M` switches the music, `Ctrl-Cmd-F` is full
-screen. Buttons can be clicked too. Two people trading with each other can both
-hold Fire for a private deal. The game saves itself at the start of each round.
+During production `Fire` speeds things up. `Esc` pauses and stops the clock, `M`
+switches the music, `Ctrl-Cmd-F` is full screen. Buttons can be clicked too. Two
+people trading with each other can both hold Fire for a private deal. The game
+saves itself at the start of each round.
 
 ## How it is made
 
@@ -105,6 +123,8 @@ swift test
 swift run OutpostVelia --simulate 90 --seed 500   # games between computers
 swift run OutpostVelia --smoke                    # real window, real keys, frame rate
 swift run OutpostVelia --rehearse DIR 2 standard  # a robot plays a whole game and takes pictures
+swift run OutpostVelia --show raiderShip          # watch one disaster in the window
+swift run OutpostVelia --disasters DIR standard   # every disaster, as it unfolds
 swift run OutpostVelia --shots DIR                # the models and sets, one by one
 ```
 
@@ -113,6 +133,6 @@ swift run OutpostVelia --shots DIR                # the models and sets, one by 
 
 ### Balance
 
-In 150 games per mode between computer players no colony collapsed, and the
-median colony score was 23,370 (First steps), 39,824 (Full year) and 43,784
-(Crystal rush).
+In 150 games per mode between computer players (`--simulate 450 --seed 900`) no
+colony collapsed, and the median colony score was 21,780 (First steps), 51,520
+(Full year) and 68,019 (Crystal rush).

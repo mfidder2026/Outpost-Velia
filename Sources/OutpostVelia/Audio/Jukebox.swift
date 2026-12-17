@@ -58,7 +58,7 @@ final class Jukebox {
             }
         }
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            var all: [Effect] = [.button, .select, .error, .tick, .claim, .gong, .start, .buy, .install, .pickup, .sell, .mail, .trouble, .bid, .deal, .grummle, .caught, .stalled, .good, .bad, .fanfare, .sadTrombone, .contract, .rocket, .thud, .rumble, .pop, .step]
+            var all: [Effect] = [.button, .select, .error, .tick, .claim, .gong, .start, .buy, .install, .pickup, .sell, .mail, .trouble, .bid, .deal, .grummle, .caught, .stalled, .good, .bad, .fanfare, .sadTrombone, .contract, .rocket, .thud, .rumble, .pop, .step, .alarm, .boom, .swarm, .whoosh, .rain, .fire, .firework, .vacuum, .lost]
             all += (1...12).map { .trade($0) } + (0..<8).map { .harvest($0) } + (0..<5).map { .star($0) } + (0..<9).map { .babble($0) }
             for e in all { let b = buffer(e.render()); DispatchQueue.main.async { self.effects[e] = b } }
         }

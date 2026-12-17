@@ -11,8 +11,8 @@ final class Stage: NSView {
     private var last: CFTimeInterval = 0
     private var shown: SCNScene?
     /// Measured frames per second, for `--smoke`.
-    private(set) var frames = 0
-    private(set) var slowest: CFTimeInterval = 0
+    var frames = 0
+    var slowest: CFTimeInterval = 0
 
     init(game: Game) {
         self.game = game

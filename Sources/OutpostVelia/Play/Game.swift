@@ -39,11 +39,16 @@ final class Game: ObservableObject {
     private(set) var typed: Float = 0
     private(set) var captionTime: Float = 0
     private(set) var waitingToStart = false
-    private(set) var harvestStage = HarvestStage.event
+    private(set) var harvestStage = HarvestStage.intro
+    /// The good being counted right now, and how much of it there is so far.
+    private(set) var wave: (resource: Resource, total: Int)?
+    /// The event on stage, and later on the one to mention in the results.
+    private(set) var event: GlobalEvent?
+    private(set) var hurrying = false
     private(set) var counted: [Int: [Resource: Int]] = [:]
     private(set) var ledgerTime: Float = 0
     private(set) var claimNote: (player: Int, plot: Int)?
-    enum HarvestStage { case event, gather, summary }
+    enum HarvestStage { case intro, event, gather, summary }
 
     let world: World
     let exchange: Exchange
@@ -62,8 +67,12 @@ final class Game: ObservableObject {
     private var turnOwner: Int?
     private var between: Float = 0
     private var aiGoal: (action: AIBrain.BuildAction, spot: SIMD2<Float>, pause: Float)?
-    private var yieldQueue: [RulesEngine.PlotYield] = []
-    private var yieldClock: Float = 0
+    private var waves: [(resource: Resource, plots: [RulesEngine.PlotYield])] = []
+    private var waveTime: Float = 0
+    private var units = 0
+    private var waveClosed = false
+    private var stageTime: Float = 0
+    private var eventLength: Float = 0
     private var contractsDone: Set<Int> = []
     private var stepSound: Float = 0
     private var lastFloorKind: TradingFloor.Kind?
@@ -453,24 +462,23 @@ final class Game: ObservableObject {
         case .landAuction, .market:
             lastFloorKind = nil; lastStage = nil
             box.music(.market)
-            if place != .exchange { go(.exchange) { [self] in exchange.sync(state!, 1); exchange.cut() } }
+            if place != .exchange { go(.exchange) { [self] in world.harvest.clear(); exchange.sync(state!, 1); exchange.cut() } }
         case .build:
             turnOwner = nil; between = 0.2
             box.music(.day)
             if place != .world { go(.world) { [self] in world.sync(state!); world.gather(); world.overview(); world.cut() } } else { world.overview() }
         case .harvest:
-            harvestStage = .event; counted = [:]; toast = nil
-            yieldQueue = s.lastHarvest?.yields.filter { $0.amount > 0 || $0.stalled } ?? []
-            yieldClock = 0
+            harvestStage = .intro; stageTime = 0; hurrying = false; event = nil; wave = nil
+            counted = [:]; toast = nil
+            world.harvest.clear()
             world.hidePrices(); world.lead(nil, by: 0); world.hints([:])
             world.settlers.forEach { $0.root.isHidden = false }; world.gather()
             world.overview()
-            if let e = s.lastHarvest?.globalEvent {
-                box.play([.solarFlare].contains(e) ? .good : .bad)
-                world.rumble(e == .tremors ? 2 : 0.4)
-                if let struck = s.lastHarvest?.struckPlot, e == .meteorImpact { world.meteor(on: struck) }
-                if e == .tremors { box.play(.rumble) }
-            } else { harvestStage = .gather }
+            waves = [Resource.voltite, .grain, .ferrite, .lumite].compactMap { r in
+                let plots = (s.lastHarvest?.yields ?? []).filter { $0.resource == r }
+                return plots.isEmpty ? nil : (r, plots)
+            }
+            box.play(.start)
             box.music(.harvest)
         case .ledger:
             ledgerTime = 0
@@ -780,38 +788,110 @@ final class Game: ObservableObject {
 
     // MARK: Harvest
 
+    /// Intro, then what the planet does, then one good at a time, then what
+    /// the raiders do, then the results. A key press hurries the show along;
+    /// only the results wait for the player.
     private func stepHarvest(_ dt: Float) {
+        let dt = dt * (hurrying && harvestStage != .summary ? 3.5 : 1)
+        stageTime += dt
+        world.harvest.update(dt)
         switch harvestStage {
-        case .event:
-            if phaseTime > 0.9 { world.sync(state!) }
-            if phaseTime > 6.5 { harvestStage = .gather; refresh() }
-        case .gather:
-            world.sync(state!)
-            yieldClock -= dt
-            if yieldClock <= 0 {
-                guard !yieldQueue.isEmpty else {
-                    if yieldClock < -1.1 { harvestStage = .summary; world.settleHaulers(); box.play(.good, volume: 0.6); refresh() }
-                    return
-                }
-                let y = yieldQueue.removeFirst()
-                yieldClock = yieldQueue.count > 16 ? 0.10 : 0.17
-                world.celebrate(y)
-                let owner = state!.plots[y.plotID].owner ?? 0
-                counted[owner, default: [:]][y.resource, default: 0] += y.amount
-                box.play(y.stalled ? .stalled : .harvest(min(7, y.amount)), volume: 0.8)
-            }
+        case .intro: if stageTime > 1.7 { leaveIntro() }
+        case .event: if stageTime > eventLength { leaveEvent() }
+        case .gather: stepGather(dt)
         case .summary: break
         }
     }
 
-    private func advanceHarvest() {
-        switch harvestStage {
-        case .event: if phaseTime > 0.8 { harvestStage = .gather; box.play(.button) }
-        case .gather:
-            for y in yieldQueue { let o = state!.plots[y.plotID].owner ?? 0; counted[o, default: [:]][y.resource, default: 0] += y.amount }
-            yieldQueue = []; harvestStage = .summary; world.sync(state!); world.settleHaulers()
-        case .summary: box.play(.button); state!.startMarketPhase()
+    private func leaveIntro() {
+        if let e = state!.lastHarvest?.globalEvent, !e.followsHarvest { perform(e) } else { startGather() }
+    }
+
+    private func perform(_ e: GlobalEvent) {
+        harvestStage = .event; stageTime = 0; event = e; wave = nil
+        eventLength = world.harvest.perform(e, state!.lastHarvest!, state!) { [weak self] in self?.box.play($0) }
+        refresh()
+    }
+
+    private func leaveEvent() {
+        world.harvest.finish()
+        world.sync(state!)
+        world.overview(); world.glide = 3
+        if event?.followsHarvest == true { showResults() } else { startGather() }
+    }
+
+    private func startGather() {
+        world.sync(state!)
+        harvestStage = .gather; stageTime = 0; waveTime = 0; units = 0; waveClosed = false
+        wave = waves.first.map { ($0.resource, 0) }
+        refresh()
+    }
+
+    private func stepGather(_ dt: Float) {
+        guard let (resource, plots) = waves.first else { afterGather(); return }
+        let lead: Float = 0.6, beat: Float = 0.24
+        if waveTime == 0 {
+            wave = (resource, 0)
+            for y in plots where y.stalled { world.harvest.stall(y.plotID) }
+            if plots.contains(where: \.stalled) { box.play(.stalled) }
+            refresh()
         }
+        waveTime += dt
+        let most = plots.map(\.amount).max() ?? 0
+        while units < most && waveTime > lead + Float(units) * beat {
+            for y in plots where y.amount > units {
+                world.harvest.drop(y.plotID, resource, units)
+                counted[state!.plots[y.plotID].owner ?? 0, default: [:]][resource, default: 0] += 1
+                wave!.total += 1
+            }
+            box.play(.harvest(units), volume: 0.9)
+            units += 1
+            refresh()
+        }
+        let end = lead + Float(most) * beat + 0.25
+        if !waveClosed && waveTime > end {
+            waveClosed = true
+            for y in plots { world.harvest.close(y) }
+            let change = plots.reduce(0) { $0 + $1.amount - ($1.normal ?? $1.amount) }
+            if change != 0 { box.play(change > 0 ? .good : .lost, volume: 0.7) }
+        }
+        if waveTime > end + 1.1 {
+            waves.removeFirst(); waveTime = 0; units = 0; waveClosed = false
+            if waves.isEmpty { afterGather() }
+        }
+    }
+
+    private func afterGather() {
+        wave = nil
+        if let e = state!.lastHarvest?.globalEvent, e.followsHarvest { perform(e) } else { showResults() }
+    }
+
+    private func showResults() {
+        harvestStage = .summary; stageTime = 0; hurrying = false; wave = nil
+        event = state!.lastHarvest?.globalEvent
+        box.play(.contract, volume: 0.6)
+        refresh()
+    }
+
+    private func advanceHarvest() {
+        guard harvestStage == .summary else {
+            // A tap left over from the last turn should not hurry anything.
+            if phaseTime > 1, !hurrying { hurrying = true; box.play(.button) }
+            return
+        }
+        guard stageTime > 0.6 else { return }
+        box.play(.button); state!.startMarketPhase()
+    }
+
+    /// What the event did, once everybody has seen it happen.
+    var eventOutcome: String? {
+        guard let s = state, let report = s.lastHarvest, harvestStage == .summary || world.harvest.revealed else { return nil }
+        return EventTable.outcome(report, state: s)
+    }
+    /// Goods that raiders have taken from a settler by now.
+    func stolen(_ id: Int) -> [Resource: Int] {
+        guard event == .raiderShip, eventOutcome != nil else { return [:] }
+        return state?.lastHarvest?.perPlayer.first { $0.playerID == id }?.stolen ?? [:]
     }
 
     // MARK: Ledger and finale
@@ -828,7 +908,7 @@ final class Game: ObservableObject {
 
     /// A jingle the moment a contract is fulfilled.
     private func watchContracts() {
-        guard let s = state else { return }
+        guard let s = state, s.phase != .harvest || harvestStage == .summary else { return }
         for pid in 0..<humans where s.players[pid].contract?.done == true && !contractsDone.contains(pid) {
             contractsDone.insert(pid)
             box.play(.contract)
@@ -843,6 +923,12 @@ final class Game: ObservableObject {
         savesGames = false
         self.mode = mode; humans = races.count
         begin(GameState(mode: mode, humanRaces: races, aiDifficulty: .normal, seed: seed))
+    }
+    /// Opens the curtain on the harvest of a given game, seen from just before it.
+    func rehearse(harvest after: GameState, before: GameState) {
+        savesGames = false
+        mode = before.mode; humans = before.players.filter { !$0.isAI }.count
+        begin(before); world.sync(before); state = after; lastPhase = nil
     }
     var controlsForTest: Controls { get { controls } set { controls = newValue } }
 }

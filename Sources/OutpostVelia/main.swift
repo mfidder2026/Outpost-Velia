@@ -8,7 +8,9 @@ import GameCore
 //   OutpostVelia --simulate [N] [--seed S] [--log]  N games between computers
 //   OutpostVelia --mute                           play without sound
 //   OutpostVelia --smoke                          open the window, measure, quit
+//   OutpostVelia --show EVENT                    open the window on a harvest with that event
 //   OutpostVelia --rehearse DIR [players] [mode]  a robot plays a whole game; pictures go to DIR
+//   OutpostVelia --disasters DIR [mode] [event]   every disaster, photographed as it unfolds
 //   OutpostVelia --shots DIR [sheet]              renders of the models and scenes
 
 let arguments = CommandLine.arguments
@@ -36,6 +38,17 @@ if arguments.contains("--simulate") {
 
 if let directory = value(after: "--shots") {
     Darkroom.run(directory: directory, only: value(after: "--shots", 2))
+    exit(EXIT_SUCCESS)
+}
+
+if let directory = value(after: "--disasters") {
+    MainActor.assumeIsolated {
+        _ = NSApplication.shared
+        try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        let robot = Rehearsal(Game(seed: 1), humans: 0, directory: directory)
+        robot.disasters(mode: value(after: "--disasters", 2).flatMap(GameMode.init(rawValue:)) ?? .standard, only: value(after: "--disasters", 3))
+        print(robot.trouble.isEmpty ? "no trouble" : robot.trouble.joined(separator: ", "))
+    }
     exit(EXIT_SUCCESS)
 }
 
@@ -86,6 +99,25 @@ MainActor.assumeIsolated {
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
                 print(String(format: "smoke test %@: %d frames in 6 s, slowest %.0f ms, screen %@, music level %.3f", stage.game.screen == .cast ? "OK" : "FAILED", stage.frames, stage.slowest * 1000, "\(stage.game.screen)", Jukebox.shared.heard))
                 exit(stage.game.screen == .cast ? EXIT_SUCCESS : EXIT_FAILURE)
+            }
+        }
+    }
+    if arguments.contains("--show") {
+        let names = GlobalEvent.allCases.map(\.rawValue)
+        guard let event = value(after: "--show").flatMap(GlobalEvent.init(rawValue:)), let (before, after) = Rehearsal.harvest(with: event, mode: .standard) else {
+            print("--show needs one of: \(names.joined(separator: ", "))"); exit(EXIT_FAILURE)
+        }
+        delegate.onReady = { stage in
+            stage.game.rehearse(harvest: after, before: before)
+            stage.frames = 0; stage.slowest = 0
+            let start = Date()
+            Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { timer in
+                MainActor.assumeIsolated {
+                    guard stage.game.harvestStage == .summary else { return }
+                    let t = Date().timeIntervalSince(start)
+                    print(String(format: "%@: %.0f frames a second over %.1f s, slowest %.0f ms", event.rawValue, Double(stage.frames) / t, t, stage.slowest * 1000)); fflush(stdout)
+                    timer.invalidate()
+                }
             }
         }
     }
