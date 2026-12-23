@@ -95,33 +95,35 @@ struct PlayerCard: View {
     var gathered: [Resource: Int]?
     var stolen: [Resource: Int] = [:]
     var harvest: Bool
+    private func amount(_ r: Resource) -> (text: String, color: Color) {
+        guard harvest else { let have = p.amount(r); return ("\(have)", have < s.need(of: r, playerID: p.id) ? .stop : .ink) }
+        if let n = stolen[r], n > 0 { return ("−\(n)", .stop) }
+        let n = gathered?[r] ?? 0
+        return n > 0 ? ("+\(n)", .go) : ("–", .soft)
+    }
+    /// One size for the whole row, small enough for the longest harvest.
+    private var size: CGFloat { min(20, 113 / (0.62 * CGFloat(max(1, Resource.allCases.reduce(0) { $0 + amount($1).text.count })))) }
     var body: some View {
-        HStack(spacing: 12) {
-            Face(race: p.race, player: p.id, size: 76)
+        HStack(spacing: 10) {
+            Face(race: p.race, player: p.id, size: 70)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text(p.name).font(.text(19, .black)).lineLimit(1).minimumScaleFactor(0.7)
                     Spacer(minLength: 0)
                     Text(money(p.money)).font(.text(22)).monospacedDigit().foregroundStyle(Color.go).fixedSize()
                 }
-                HStack(spacing: 7) {
+                HStack(spacing: 5) {
                     ForEach(Resource.allCases) { r in
-                        let have = p.amount(r), need = s.need(of: r, playerID: p.id)
+                        let t = amount(r)
                         HStack(spacing: 1) {
-                            Goods(r: r, size: 29)
-                            if harvest, let n = stolen[r], n > 0 {
-                                Text("−\(n)").font(.text(22, .black)).foregroundStyle(Color.stop)
-                            } else if harvest {
-                                Text((gathered?[r] ?? 0) > 0 ? "+\(gathered![r]!)" : "–").font(.text(19, .black)).foregroundStyle((gathered?[r] ?? 0) > 0 ? Color.go : .soft)
-                            } else {
-                                Text("\(have)").font(.text(20, .black)).foregroundStyle(have < need ? Color.stop : .ink)
-                            }
+                            Goods(r: r, size: 23)
+                            Text(t.text).font(.text(size, .black)).monospacedDigit().foregroundStyle(t.color)
                         }.fixedSize()
                     }
                     Spacer(minLength: 0)
                 }
             }
-        }.padding(.leading, 11).padding(.trailing, 16).padding(.vertical, 9).frame(width: 334)
+        }.padding(.leading, 11).padding(.trailing, 16).padding(.vertical, 9).frame(width: 344)
             .card(active ? .cream : Color(hex: 0xDAD6CC), edge: active ? .player(p.id) : nil)
     }
 }
