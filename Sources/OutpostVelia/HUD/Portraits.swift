@@ -19,7 +19,8 @@ enum Portraits {
         scene.rootNode.childNode(withName: "sun", recursively: false)?.gaze(.zero)
         scene.rootNode.addChildNode(subject)
         let camera = Light.camera(fov: fov)
-        if background.alphaComponent < 1 { camera.camera!.wantsHDR = false; camera.camera!.bloomIntensity = 0; camera.camera!.screenSpaceAmbientOcclusionIntensity = 0 }
+        // On a clear ground every effect of the lens would leave a tinted square.
+        if background.alphaComponent < 1 { let plain = SCNCamera(); plain.fieldOfView = fov; plain.zNear = 0.1; camera.camera = plain }
         camera.simdPosition = eye; camera.gaze(at)
         scene.rootNode.addChildNode(camera)
         let r = SCNRenderer(device: nil, options: nil)
@@ -33,13 +34,10 @@ enum Portraits {
         if let ready = faces[key] { return ready }
         let c = Aliens.make(race, playerID: player)
         for _ in 0..<12 { c.update(0.04) }
-        // Where the face is, and how big.
-        let (y, r): (Float, Float) = switch race {
-        case .hummock: (1.12, 0.80); case .lumoth: (1.42, 0.62); case .crustok: (1.12, 0.80); case .octari: (1.22, 0.78)
-        case .tincan: (1.30, 0.58); case .petalin: (1.30, 0.68); case .axolu: (1.20, 0.70); case .stiltling: (2.08, 0.52) }
+        let (y, r) = c.face
         c.root.simdEulerAngles = V3(0, 0.22, 0)
         let image = shoot(c.root, eye: V3(0, y + 0.25, 6 * r), at: V3(0, y, 0), fov: 21, size: 256,
-                          background: Paint.player(player).blended(withFraction: 0.62, of: .white)!)
+                          background: Paint.player(player).blended(withFraction: 0.55, of: Paint.ns(0xF6EEDC))!)
         faces[key] = image
         return image
     }
@@ -48,7 +46,7 @@ enum Portraits {
         if let pipImage { return pipImage }
         let c = Critters.pip(); for _ in 0..<12 { c.update(0.04) }
         c.root.simdEulerAngles = V3(0, 0.2, 0)
-        let image = shoot(c.root, eye: V3(0, 0.75, 4.6), at: V3(0, 0.62, 0), fov: 17, size: 360, background: Paint.ns(0xFFE0B8))
+        let image = shoot(c.root, eye: V3(0, 0.75, 4.6), at: V3(0, 0.62, 0), fov: 17, size: 360, background: Paint.ns(0xE9D3A8))
         pipImage = image
         return image
     }

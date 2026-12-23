@@ -4,7 +4,8 @@ import simd
 import Forge
 import GameCore
 
-/// The colours of Velia: bright, warm and a little bit candy.
+/// The colours of Velia, borrowed from old science-fiction paperbacks: sand,
+/// sage and terracotta under a petrol sky, with enamel-bright machines on top.
 enum Paint {
     static func hex(_ value: UInt32) -> V3 {
         // Vertex colours are linear; palettes are picked in sRGB.
@@ -20,22 +21,24 @@ enum Paint {
                 blue: CGFloat(value & 0xFF) / 255, alpha: alpha)
     }
 
-    /// Coral, blue, gold and violet: easy to tell apart, also when colour-blind.
-    static let players: [UInt32] = [0xFF5A4F, 0x2F8FFF, 0xFFB800, 0x9B5CFF]
+    /// Vermilion, blue, amber and plum: easy to tell apart, also when colour-blind.
+    static let players: [UInt32] = [0xC23B2A, 0x2A6FA8, 0xE09A22, 0x7A4C9C]
     static func player(_ id: Int) -> NSColor { ns(players[id % players.count]) }
 
     static func resource(_ r: Resource) -> UInt32 {
         switch r {
-        case .grain: 0xFFC83D
-        case .voltite: 0x2FD6C3
-        case .ferrite: 0xE8703A
-        case .lumite: 0xC86BFF
+        case .grain: 0xD9A441
+        case .voltite: 0x3CA6A2
+        case .ferrite: 0xBF5F38
+        case .lumite: 0x9A66C4
         }
     }
 
-    static let ink = hex(0x2B2140)
+    static let ink = hex(0x1E2A33)
     static let white = hex(0xFFFFFF)
-    static let cream = hex(0xFFF3DC)
+    static let cream = hex(0xF1E6CE)
+    // What everything the settlers brought along is painted with.
+    static let shell = hex(0xD3CBBB), steel = hex(0x7F898F), dark = hex(0x2F3A42), rust = hex(0x8F4A33), signal = hex(0xB85E33), bronze = hex(0x957043), concrete = hex(0xB5AB98)
 }
 
 extension Mesh {
@@ -67,16 +70,105 @@ extension Mesh {
 }
 
 enum Materials {
-    /// Soft light around the edges, as on felt and modelling clay.
+    /// What a surface is made of; decides its grain, sheen and wear.
+    enum Grain { case stone, hide, metal, paint, cloth, plain }
+
+    /// A thin edge of sky light on whatever faces up, so shapes stand out.
     private static let rim = """
     #pragma body
     float3 n = normalize(_surface.normal);
     float3 v = normalize(_surface.view);
-    float rim = pow(1.0 - saturate(dot(n, v)), 3.0);
-    _output.color.rgb += rim * 0.20 * (_surface.diffuse.rgb + 0.15);
+    float edge = pow(1.0 - saturate(dot(n, v)), 4.0);
+    float rimlight = 0.35 + 0.65 * saturate((scn_frame.inverseViewTransform * float4(n, 0.0)).y * 0.5 + 0.5);
+    _output.color.rgb += edge * rimlight * 0.11 * (_surface.diffuse.rgb * 0.7 + float3(0.10, 0.12, 0.13));
     """
 
-    static func clay(_ tint: NSColor = .white, rough: CGFloat = 0.62, metal: CGFloat = 0, glow: NSColor? = nil) -> SCNMaterial {
+    /// Solid noise in the model's own space, shared by every grain.
+    static let noise = """
+    #pragma declaration
+    float grainHash(float3 p) {
+        uint3 q = uint3(int3(floor(p)));
+        uint h = q.x * 374761393u + q.y * 668265263u + q.z * 2147483647u;
+        h = (h ^ (h >> 13)) * 1274126177u;
+        return float((h ^ (h >> 16)) & 0xFFFFu) / 65535.0;
+    }
+    float grainNoise(float3 p) {
+        float3 f = fract(p), u = f * f * (3.0 - 2.0 * f), o = floor(p) + 0.5;
+        return mix(mix(mix(grainHash(o), grainHash(o + float3(1, 0, 0)), u.x), mix(grainHash(o + float3(0, 1, 0)), grainHash(o + float3(1, 1, 0)), u.x), u.y),
+                   mix(mix(grainHash(o + float3(0, 0, 1)), grainHash(o + float3(1, 0, 1)), u.x), mix(grainHash(o + float3(0, 1, 1)), grainHash(o + float3(1, 1, 1)), u.x), u.y), u.z);
+    }
+    // Leans a normal by the slope of a height, measured between neighbouring pixels.
+    float3 grainBump(float3 n, float3 at, float h) {
+        float3 px = dfdx(at), py = dfdy(at), a = cross(py, n), b = cross(n, px);
+        float det = dot(px, a);
+        return normalize(abs(det) * n - sign(det) * (dfdx(h) * a + dfdy(h) * b));
+    }
+    #pragma body
+    float3 mp = (scn_node.inverseModelViewTransform * float4(_surface.position, 1.0)).xyz;
+    float3 skyward = (scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).xyz;
+    float foot = max(length(dfdx(mp)), length(dfdy(mp)));
+    float near = 1.0 - smoothstep(0.004, 0.022, foot), close = 1.0 - smoothstep(0.0015, 0.007, foot);
+    """
+
+    private static func surface(_ grain: Grain) -> String? {
+        switch grain {
+        case .plain: return nil
+        case .stone:
+            return noise + """
+            float a = grainNoise(mp * 9.0), b = grainNoise(mp * 27.0 + 3.0), c = grainNoise(mp * 70.0);
+            _surface.normal = grainBump(_surface.normal, _surface.position, (a * 0.016 + b * 0.008 * near + c * 0.003 * close));
+            _surface.diffuse.rgb *= 0.84 + 0.20 * a + 0.14 * b * near;
+            _surface.roughness = clamp(_surface.roughness + 0.12 * (b - 0.5), 0.05, 1.0);
+            """
+        case .hide:
+            // Wrinkles that run across the body, and pores.
+            return noise + """
+            float fold = grainNoise(float3(mp.x * 11.0, mp.y * 34.0 + grainNoise(mp * 7.0) * 5.0, mp.z * 11.0));
+            float pores = grainNoise(mp * 88.0), patch = grainNoise(mp * 6.0 + 9.0);
+            float crease = smoothstep(0.30, 0.0, abs(fold - 0.5));
+            _surface.normal = grainBump(_surface.normal, _surface.position, (-crease * 0.0018 + fold * 0.0024) * near + pores * 0.0016 * close);
+            _surface.diffuse.rgb *= (0.86 + 0.26 * patch) * (1.0 - 0.14 * crease * near) * (0.95 + 0.10 * pores * close);
+            _surface.roughness = clamp(_surface.roughness + 0.22 * (patch - 0.5) + 0.10 * (pores - 0.5) * close, 0.08, 1.0);
+            """
+        case .metal:
+            // Brushed, scratched, and dusty on top: nothing stays new on Velia.
+            return noise + """
+            float stain = grainNoise(mp * 4.5 + 2.0), brush = grainNoise(float3(mp.x * 22.0, mp.y * 190.0, mp.z * 22.0)), nick = grainNoise(float3(mp.x * 60.0, mp.y * 9.0, mp.z * 60.0) + 5.0);
+            float scratch = smoothstep(0.86, 0.93, nick) * near;
+            _surface.diffuse.rgb *= (0.82 + 0.30 * stain) * (1.0 - 0.10 * (brush - 0.5) * close);
+            _surface.diffuse.rgb = mix(_surface.diffuse.rgb, _surface.diffuse.rgb * 1.35 + 0.05, scratch * 0.5);
+            _surface.roughness = clamp(_surface.roughness + 0.36 * (stain - 0.45) + 0.12 * (brush - 0.5) * close - 0.10 * scratch, 0.10, 1.0);
+            float dust = smoothstep(0.45, 0.95, skyward.y) * (0.30 + 0.70 * stain) * 0.42;
+            _surface.diffuse.rgb = mix(_surface.diffuse.rgb, float3(0.52, 0.36, 0.20), dust);
+            _surface.roughness = mix(_surface.roughness, 0.95, dust); _surface.metalness *= 1.0 - dust;
+            """
+        case .paint:
+            // Enamel over steel, chipped where it has been knocked.
+            return noise + """
+            float stain = grainNoise(mp * 3.2 + 2.0), fine = grainNoise(mp * 42.0), run = grainNoise(float3(mp.x * 13.0, mp.y * 1.6, mp.z * 13.0) + 4.0);
+            float chip = smoothstep(0.835, 0.865, grainNoise(mp * 30.0 + 11.0) * 0.70 + fine * 0.30) * near * 0.8;
+            _surface.normal = grainBump(_surface.normal, _surface.position, -chip * 0.004 + fine * 0.0010 * close);
+            _surface.diffuse.rgb *= (0.88 + 0.16 * stain) * (1.0 - 0.16 * smoothstep(0.62, 0.85, run) * (1.0 - abs(skyward.y)));
+            _surface.diffuse.rgb = mix(_surface.diffuse.rgb, float3(0.13, 0.12, 0.11), chip * 0.8);
+            _surface.metalness = mix(_surface.metalness, 0.6, chip);
+            float dust = smoothstep(0.40, 0.95, skyward.y) * (0.25 + 0.75 * stain) * 0.40;
+            _surface.diffuse.rgb = mix(_surface.diffuse.rgb, float3(0.52, 0.36, 0.20), dust);
+            _surface.roughness = clamp(mix(_surface.roughness + 0.30 * (stain - 0.5), 0.95, dust), 0.10, 1.0);
+            """
+        case .cloth:
+            // A coarse weave with worn folds.
+            return noise + """
+            float wear = grainNoise(mp * 6.0), crumple = grainNoise(mp * 17.0 + 4.0);
+            float3 w = mp * 260.0;
+            float weave = sin(w.x + w.z) * sin(w.y) * 0.5 + 0.5;
+            _surface.normal = grainBump(_surface.normal, _surface.position, crumple * 0.0060 * near + weave * 0.0007 * close);
+            _surface.diffuse.rgb *= (0.80 + 0.28 * wear) * (0.94 + 0.10 * weave * close);
+            _surface.roughness = clamp(0.80 + 0.2 * crumple, 0.0, 1.0);
+            """
+        }
+    }
+
+    static func clay(_ tint: NSColor = .white, rough: CGFloat = 0.62, metal: CGFloat = 0, glow: NSColor? = nil, grain: Grain = .plain) -> SCNMaterial {
         let m = SCNMaterial()
         m.lightingModel = .physicallyBased
         m.diffuse.contents = tint
@@ -84,8 +176,12 @@ enum Materials {
         m.metalness.contents = metal
         if let glow { m.emission.contents = glow }
         m.shaderModifiers = [.fragment: rim]
+        if let detail = surface(grain) { m.shaderModifiers?[.surface] = detail }
         return m
     }
+
+    /// Painted sheet metal.
+    static func enamel() -> SCNMaterial { clay(.white, rough: 0.44, metal: 0.12, grain: .paint) }
 
     static func glow(_ color: NSColor, _ strength: CGFloat = 1) -> SCNMaterial {
         let m = SCNMaterial()
@@ -145,16 +241,17 @@ enum Workshop {
     /// A node with the sculpted model. `material` is only made the first time
     /// for each `key` + `finish`.
     static func node(_ key: String, cell: Float = 0.016, finish: String = "clay",
-                     material: () -> SCNMaterial = { Materials.clay() },
+                     material: () -> SCNMaterial = { Materials.clay(.white, rough: 0.72, grain: .stone) },
                      _ build: (inout Clay) -> Void) -> SCNNode {
         let id = key + "/" + finish + (coarseness == 1 ? "" : "~\(coarseness)")
         lock.lock()
         let ready = geometries[id]
         lock.unlock()
-        if let ready { return SCNNode(geometry: ready) }
-        let geometry = mesh(key, cell: cell, build).geometry(material())
-        lock.lock(); geometries[id] = geometry; lock.unlock()
-        return SCNNode(geometry: geometry)
+        let geometry = ready ?? mesh(key, cell: cell, build).geometry(material())
+        if ready == nil { lock.lock(); geometries[id] = geometry; lock.unlock() }
+        let n = SCNNode(geometry: geometry)
+        n.name = key
+        return n
     }
 }
 
@@ -192,6 +289,13 @@ func smooth(_ t: Float) -> Float { let x = min(1, max(0, t)); return x * x * (3 
 func follow(_ value: Float, _ target: Float, _ rate: Float, _ dt: Float) -> Float { mix(target, value, exp(-rate * dt)) }
 func follow(_ value: V3, _ target: V3, _ rate: Float, _ dt: Float) -> V3 { mix(target, value, exp(-rate * dt)) }
 
+/// The two typefaces of the game, as used for signs in the world.
+enum Lettering {
+    static func sign(_ size: CGFloat) -> NSFont { NSFont(name: "Futura-Bold", size: size) ?? .systemFont(ofSize: size, weight: .heavy) }
+    /// Plates in the world: lighter, with air between the letters.
+    static func plate(_ size: CGFloat) -> NSFont { NSFont(name: "AvenirNext-DemiBold", size: size) ?? .systemFont(ofSize: size, weight: .semibold) }
+}
+
 enum Canvas {
     /// Computes every pixel from its place (0...1), on all cores at once.
     static func paint(_ width: Int, _ height: Int, _ color: @escaping (Float, Float) -> V3) -> CGImage {
@@ -209,6 +313,17 @@ enum Canvas {
         let data = CGDataProvider(data: Data(pixels) as CFData)!
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: data, decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
+    }
+
+    /// As `paint`, but the values are written down as they are.
+    static func raw(_ width: Int, _ height: Int, _ color: (Int, Int) -> V3) -> CGImage {
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height { for x in 0..<width {
+            let c = simd_clamp(color(x, y), V3(0, 0, 0), V3(1, 1, 1))
+            for k in 0..<3 { pixels[(y * width + x) * 4 + k] = UInt8((c[k] * 255).rounded()) }
+        } }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: CGDataProvider(data: Data(pixels) as CFData)!, decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
     }
 
     static func image(_ width: Int, _ height: Int, flipped: Bool = true, _ draw: (CGContext, CGSize) -> Void) -> NSImage {
@@ -234,6 +349,10 @@ enum Canvas {
         let g = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: stops.map { $0.1.cgColor } as CFArray,
                            locations: stops.map(\.0))!
         c.drawRadialGradient(g, startCenter: centre, startRadius: 0, endCenter: centre, endRadius: radius, options: [])
+    }
+
+    static func gradient(_ c: CGContext, _ stops: [(CGFloat, NSColor)], from: CGPoint, to: CGPoint, within: CGRect) {
+        c.saveGState(); c.clip(to: within); gradient(c, stops, from: from, to: to); c.restoreGState()
     }
 
     static func gradient(_ c: CGContext, _ stops: [(CGFloat, NSColor)], from: CGPoint, to: CGPoint) {

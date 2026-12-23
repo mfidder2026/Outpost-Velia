@@ -82,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
             if event.modifierFlags.contains(.command) { return event }
-            if event.type == .keyUp { game.key(up: event.keyCode) } else if !event.isARepeat { game.key(down: event.keyCode) }
+            if event.type == .keyUp { game.key(up: event.keyCode) } else if !event.isARepeat { game.key(down: event.keyCode, characters: event.characters ?? "") }
             return nil
         }
         onReady?(stage)

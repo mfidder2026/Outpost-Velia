@@ -37,7 +37,7 @@ public struct Contract: Codable, Sendable, Equatable {
         case .saleAbove(let price): "Sell something for $\(price) or more"
         case .harvest(let resource, let n): "Harvest \(n) \(resource.displayName)"
         case .installHaulers(let n): "Put \(n) new hauler\(n == 1 ? "" : "s") to work"
-        case .catchGrummle: "Catch the Grummle"
+        case .catchGrummle: "Catch the Umber"
         case .winLand: "Win a land auction"
         case .reserve(let resource, let n): "End the round with \(n) \(resource.displayName)"
         }
@@ -93,7 +93,7 @@ extension GameState {
         if round >= 3 {
             goals.append(.sellToSettlers(1 + round / 4))
             goals.append(.saleAbove(60 + round * 5))
-            if mode.hasLandAuctions && plots.contains(where: { $0.owner == nil }) { goals.append(.winLand) }
+            if mode.auctionsEveryRound && plots.contains(where: { $0.owner == nil }) { goals.append(.winLand) }
         }
         // Never the same kind twice in a row.
         if let last = player.contract { goals.removeAll { $0 == last.goal } }

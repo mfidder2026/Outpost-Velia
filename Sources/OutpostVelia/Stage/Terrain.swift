@@ -79,15 +79,25 @@ enum Terrain3D {
         for (c, r, top) in peaks {
             let d = simd_distance(p, c) / r
             if d < 1.15 {
-                let k = max(0, 1 - d / 1.15)
-                let ridge = 1 + 0.28 * Noise.fbm(V3(x * 1.1, top, z * 1.1), 3)
-                h = max(h, h * 0.4 + top * ridge * pow(smooth(k), 0.85))
+                // Table mountains: stepped sides and a worn top. On the map they
+                // are gentler, so a hauler can still work between them.
+                let wild = smooth((r - 1.9) / 1.2)
+                let ragged = mix(0.22, 0.24, wild) * Noise.fbm(V3(x * 0.62, top, z * 0.62), 3) * smooth((1.15 - d) / 0.25)
+                let k = max(0, 1 - d / 1.15 + ragged)
+                let worn = 1 + (0.10 + 0.14 * wild) * Noise.fbm(V3(x * 0.45, top + 5, z * 0.45), 2)
+                h = max(h, h * 0.4 + worn * mix(top * smooth(min(1, k * mix(1.25, 1.55, wild))), terrace(top * smooth(min(1, k * mix(1.45, 1.75, wild))), top * 0.32), 0.35 + 0.5 * wild))
             }
         }
         let s = shore(p)
         if s < 0.9 { h = mix(min(h, waterLevel - 0.05 + s * 0.55), h, smooth((s + 0.15) / 1.05)) }
         if s > 0.25 { h = max(h, waterLevel + 0.10) } // no puddles outside the stream
         return h + planet(p)
+    }
+
+    /// Turns a slope into steps, the way wind leaves layered stone behind.
+    private static func terrace(_ h: Float, _ step: Float) -> Float {
+        let q = h / step, f = q.rounded(.down)
+        return (f + mix(q - f, smooth((q - f - 0.2) / 0.6), 0.85)) * step
     }
 
     static func ground(_ p: SIMD2<Float>) -> V3 { V3(p.x, height(p.x, p.y), p.y) }
@@ -97,38 +107,41 @@ enum Terrain3D {
 
     // MARK: Mesh
 
+    /// How much of the ground here is bare rock.
+    private static func bare(_ x: Float, _ z: Float, _ slope: Float) -> Float {
+        let p = SIMD2(x, z), rock = rockiness(p)
+        return rock > 0 && shore(p) > 0.2 ? simd_clamp((rock - 0.12) * 2.0 + (slope - 0.35) * 0.8, 0, 1) : 0
+    }
+
+    /// Dry steppe: ochre and pale dust, with sage in the hollows.
+    static func steppe(_ x: Float, _ z: Float, _ patch: Float) -> V3 {
+        var c = mix(Paint.hex(0xB98C57), Paint.hex(0xD9BC8A), smooth(patch * 1.4 + 0.5))
+        c = mix(c, Paint.hex(0xA8663F), smooth((Noise.fbm(V3(x * 0.11 + 21, 8, z * 0.11), 3) - 0.06) * 4) * 0.45)
+        c = mix(c, Paint.hex(0x8B936C), smooth((Noise.fbm(V3(x * 0.16 + 9, 3, z * 0.16), 3) + 0.02) * 2.8) * 0.80)
+        return mix(c, Paint.hex(0x66785A), smooth((Noise.fbm(V3(x * 0.24 + 3, 6, z * 0.24), 2) - 0.12) * 3) * 0.50)
+    }
+
     private static func colour(_ x: Float, _ z: Float, _ h: Float, _ slope: Float) -> V3 {
         let p = SIMD2(x, z)
         let patch = Noise.fbm(V3(x * 0.33, 1, z * 0.33), 3), fine = Noise.value(V3(x * 1.9, 2, z * 1.9))
-        var c = mix(Paint.hex(0x74C94F), Paint.hex(0xA9E05E), smooth(patch * 1.3 + 0.5))
-        c = mix(c, Paint.hex(0x4FB562), smooth((Noise.fbm(V3(x * 0.2 + 9, 3, z * 0.2), 2) - 0.05) * 3) * 0.55)
-        c *= 1 + fine * 0.05
-        // Rock, warm below and pale mauve on top.
-        let rock = rockiness(p)
-        if rock > 0 {
-            let up = h - planet(p)
-            var stone = mix(Paint.hex(0xD79A78), Paint.hex(0xC59ACF), smooth(up / 1.6))
-            stone = mix(stone, Paint.hex(0xFFF2F2), smooth((up - 1.55) / 0.5))
-            stone *= 1 + 0.16 * sin(up * 11 + fine * 1.5) * (1 - smooth((up - 1.5) / 0.4))
-            c = mix(c, stone, smooth((rock - 0.12) * 2.0 + (slope - 0.35) * 0.8))
-        }
+        var c = steppe(x, z, patch) * (1 + fine * 0.05)
         let s = shore(p)
-        if s < 0.85 { c = mix(mix(Paint.hex(0x3FA7C9), Paint.hex(0xFFE3A6), smooth((s + 0.30) / 0.32)), c, smooth((s - 0.22) / 0.45)) }
-        // Haven's cobbled square and the paths out of it.
+        if s < 0.85 { c = mix(mix(Paint.hex(0x2E5F63), Paint.hex(0xCDB588), smooth((s + 0.30) / 0.32)), c, smooth((s - 0.22) / 0.45)) }
+        // The trodden earth around Haven's landing field and along its paths.
         let r = max(abs(x), abs(z))
         if r < 6.2 {
             let plaza = simd_length(SIMD2(x * 0.92, (z - 0.4))) - 3.6 + 0.25 * Noise.value(V3(x, 8, z))
             let path = min(abs(x + 0.2 * sin(z)), abs(z - 0.6 + 0.2 * sin(x))) - 0.55
             let paved = min(plaza, max(path, r - 5.2))
             if paved < 0.5 {
-                c = mix(Paint.hex(0xEBC594), c, smooth(paved / 0.35))
+                c = mix(Paint.hex(0xB49B74), c, smooth(paved / 0.35))
             }
         }
         return simd_clamp(c, .zero, V3(1, 1, 1))
     }
 
     static let mesh: Mesh = {
-        let n = 341
+        let n = 421
         func place(_ i: Int) -> Float {
             let u = Float(i) / Float(n - 1) * 2 - 1
             return 27 * u + 43 * u * u * u * u * u
@@ -141,10 +154,10 @@ enum Terrain3D {
             DispatchQueue.concurrentPerform(iterations: n) { j in for i in 0..<n { out[j * n + i] = height(axis[i], axis[j]) } }
         }
         mesh.positions = [V3](repeating: .zero, count: n * n)
-        mesh.normals = mesh.positions; mesh.colors = mesh.positions
-        var positions = mesh.positions, normals = mesh.normals, colors = mesh.colors
-        positions.withUnsafeMutableBufferPointer { pb in normals.withUnsafeMutableBufferPointer { nb in colors.withUnsafeMutableBufferPointer { cb in
-            nonisolated(unsafe) let po = pb, no = nb, co = cb
+        mesh.normals = mesh.positions; mesh.colors = mesh.positions; mesh.sway = heights
+        var positions = mesh.positions, normals = mesh.normals, colors = mesh.colors, stone = mesh.sway
+        positions.withUnsafeMutableBufferPointer { pb in normals.withUnsafeMutableBufferPointer { nb in colors.withUnsafeMutableBufferPointer { cb in stone.withUnsafeMutableBufferPointer { sb in
+            nonisolated(unsafe) let po = pb, no = nb, co = cb, so = sb
             let all = heights
             DispatchQueue.concurrentPerform(iterations: n) { j in
                 for i in 0..<n {
@@ -155,10 +168,11 @@ enum Terrain3D {
                     po[j * n + i] = V3(axis[i], h, axis[j])
                     no[j * n + i] = simd_normalize(V3(-dx, 1, -dz))
                     co[j * n + i] = colour(axis[i], axis[j], h, simd_length(SIMD2(dx, dz))) * (1 - simd_clamp(hollow * 3.5, 0, 0.35))
+                    so[j * n + i] = bare(axis[i], axis[j], simd_length(SIMD2(dx, dz)))
                 }
             }
-        } } }
-        mesh.positions = positions; mesh.normals = normals; mesh.colors = colors
+        } } } }
+        mesh.positions = positions; mesh.normals = normals; mesh.colors = colors; mesh.sway = stone
         mesh.indices.reserveCapacity((n - 1) * (n - 1) * 6)
         for j in 0..<(n - 1) { for i in 0..<(n - 1) {
             let a = UInt32(j * n + i), b = a + 1, c = a + UInt32(n), d = c + 1
@@ -167,60 +181,180 @@ enum Terrain3D {
         return mesh
     }()
 
-    /// Little brush strokes in the paint, so big lawns stay lively.
-    static func groundMaterial() -> SCNMaterial {
-        let m = Materials.clay(.white, rough: 0.95)
-        m.shaderModifiers = [.surface: """
+    /// Sand with ripples, gravel and cracked crust; and, where the mesh says so,
+    /// layered rock. All of it is worked out per pixel, so it stays crisp from
+    /// the ground up to the overview.
+    static func groundMaterial(layered: Bool = false) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.lightingModel = .physicallyBased
+        m.diffuse.contents = NSColor.white
+        m.roughness.contents = 0.95
+        func rgb(_ v: UInt32) -> String { let c = Paint.hex(v); return "float3(\(c.x), \(c.y), \(c.z))" }
+        let layers = [0x97553A, 0xB5764D, 0x7C4330, 0xC79A72, 0x9D5E41, 0xD1B086, 0x874A35].map { rgb(UInt32($0)) }.joined(separator: ", ")
+        m.shaderModifiers = [.geometry: """
+        #pragma varyings
+        float rock;
+        #pragma body
+        out.rock = \(layered ? "_geometry.texcoords[0].x" : "0.0");
+        """, .surface: """
+        #pragma varyings
+        float rock;
+        #pragma declaration
+        float landHash(float2 p) {
+            uint2 q = uint2(int2(floor(p)));
+            uint h = q.x * 374761393u + q.y * 668265263u;
+            h = (h ^ (h >> 13)) * 1274126177u;
+            return float((h ^ (h >> 16)) & 0xFFFFu) / 65535.0;
+        }
+        float landNoise(float2 p) {
+            float2 f = fract(p), u = f * f * (3.0 - 2.0 * f), o = floor(p) + 0.5;
+            return mix(mix(landHash(o), landHash(o + float2(1, 0)), u.x), mix(landHash(o + float2(0, 1)), landHash(o + float2(1, 1)), u.x), u.y);
+        }
+        float landFbm(float2 p) {
+            return landNoise(p) * 0.52 + landNoise(p * 2.07 + 3.1) * 0.28 + landNoise(p * 4.21 + 7.7) * 0.20;
+        }
+        // Distance to the nearest stone, to the crack between plates, and which one it is.
+        float3 landCells(float2 p) {
+            float2 o = floor(p);
+            float a = 9.0, b = 9.0, id = 0.0;
+            for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+                float2 c = o + float2(i, j) + 0.5;
+                float2 at = c - 0.5 + float2(landHash(c), landHash(c + 37.2));
+                float d = distance(p, at);
+                if (d < a) { b = a; a = d; id = landHash(c + 91.4); } else if (d < b) { b = d; }
+            }
+            return float3(a, b - a, id);
+        }
+        float3 landBump(float3 n, float3 at, float h) {
+            float3 px = dfdx(at), py = dfdy(at), a = cross(py, n), b = cross(n, px);
+            float det = dot(px, a);
+            return normalize(abs(det) * n - sign(det) * (dfdx(h) * a + dfdy(h) * b));
+        }
         #pragma body
         float3 wp = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
-        float2 q = wp.xz * 5.5;
-        float2 cell = floor(q);
-        float2 f = fract(q) - 0.5;
-        float rnd = fract(sin(dot(cell, float2(127.1, 311.7))) * 43758.5);
-        float a = rnd * 6.283;
-        float2 r = float2(f.x * cos(a) - f.y * sin(a), f.x * sin(a) + f.y * cos(a));
-        float dab = smoothstep(0.42, 0.10, length(float2(r.x * 2.6, r.y)));
-        _surface.diffuse.rgb *= 1.0 + dab * (rnd - 0.42) * 0.22;
+        float3 up = normalize((scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).xyz);
+        float foot = max(length(dfdx(wp)), length(dfdy(wp)));
+        float near = 1.0 - smoothstep(0.02, 0.09, foot), close = 1.0 - smoothstep(0.006, 0.025, foot);
+        float rock = smoothstep(0.25, 0.75, in.rock);
+        float broad = landFbm(wp.xz * 0.8), mid = landFbm(wp.xz * 3.3 + 11.0), fine = landNoise(wp.xz * 19.0) * 0.6 + landNoise(wp.xz * 47.0) * 0.4;
+        float lift = 0.0;
+        if (rock < 0.99) {
+            float3 land = _surface.diffuse.rgb;
+            float green = smoothstep(-0.02, 0.06, land.g - land.r * 0.80);
+            // Wind ripples on open sand.
+            float calm = smoothstep(0.42, 0.60, broad) * (1.0 - green);
+            float wave = sin((wp.x * 0.86 + wp.z * 0.5) * 17.0 + mid * 7.0 + broad * 12.0);
+            lift += (0.5 + 0.5 * wave) * 0.016 * calm * near;
+            land *= 1.0 + wave * 0.045 * calm * near;
+            // A dry crust, split into plates.
+            float3 crust = landCells(wp.xz * 1.7 + mid * 0.35);
+            float dry = smoothstep(0.50, 0.36, broad) * (1.0 - 0.6 * green) * near;
+            float split = (1.0 - smoothstep(0.0, 0.055, crust.y)) * dry;
+            land *= (1.0 - 0.34 * split) * (1.0 + (crust.z - 0.5) * 0.10 * dry);
+            lift -= split * 0.007;
+            // Gravel.
+            float3 grit = landCells(wp.xz * 7.5 + 5.0);
+            float stone = step(0.80, grit.z) * (1.0 - smoothstep(0.16, 0.24, grit.x)) * smoothstep(0.35, 0.62, mid) * near;
+            lift += stone * (0.013 - grit.x * 0.04);
+            land = mix(land, mix(\(rgb(0x7C5A44)), \(rgb(0xC2AA86)), fract(grit.z * 17.0)), stone * 0.85);
+            // Tufts of low growth where it is green.
+            float moss = smoothstep(0.30, 0.86, landFbm(wp.xz * 8.5 + 2.0)) * green;
+            land = mix(land, land * float3(0.80, 0.90, 0.70), moss * 0.8);
+            lift += moss * 0.006 * near + fine * 0.006 * close + mid * 0.02 * near;
+            land *= (0.80 + 0.30 * broad + 0.12 * mid) * (0.95 + 0.10 * fine * close);
+            _surface.diffuse.rgb = land;
+        }
+        if (rock > 0.01) {
+            float high = wp.y + dot(wp.xz, wp.xz) / 300.0;
+            float wave = (landFbm(wp.xz * 0.45) - 0.5) * 0.55 + sin(wp.x * 0.7 + sin(wp.z * 0.5) * 1.3) * 0.06;
+            float rough = landNoise(float2(wp.x + wp.z, high * 3.0) * 3.1);
+            float at = high * 3.0 + wave * 3.0 + (rough - 0.5) * 0.16 + 21.0;
+            float3 bands[7] = { \(layers) };
+            int k = int(floor(at));
+            float s = at - floor(at);
+            float3 stone = mix(bands[k % 7], bands[(k + 1) % 7], smoothstep(0.80, 1.0, s));
+            float thin = landNoise(float2(high * 34.0 + wave * 30.0, floor((wp.x - wp.z) * 0.4)));
+            stone *= 0.86 + 0.26 * thin;
+            float ledge = smoothstep(0.12, 0.0, abs(s - 0.80));
+            stone *= 1.0 - 0.34 * ledge;
+            // Gullies worn by what little rain there is, and varnish running down.
+            float side = wp.x * 0.8 + wp.z * 0.6, across = wp.z * 0.8 - wp.x * 0.6;
+            float gully = landFbm(float2(side * 2.3 + across * 1.1, high * 0.55));
+            stone *= 0.74 + 0.48 * gully;
+            stone = mix(stone, stone * float3(0.50, 0.46, 0.48), smoothstep(0.60, 0.78, landFbm(float2((side - across) * 3.1, high * 0.35 + 9.0))) * 0.6);
+            float flatness = smoothstep(0.78, 0.95, up.y);
+            stone = mix(stone, mix(\(rgb(0xB98A5E)), \(rgb(0xD2B68C)), mid), flatness * 0.85);
+            stone *= 0.86 + 0.28 * fine * near + 0.06;
+            float far = 1.0 - smoothstep(0.025, 0.11, foot);
+            float relief = (s * 0.05 - ledge * 0.03 + gully * 0.16) * (1.0 - flatness) * far + mid * 0.05 * far + fine * 0.012 * close;
+            lift = mix(lift, relief, rock);
+            _surface.diffuse.rgb = mix(_surface.diffuse.rgb, stone, rock);
+        }
+        _surface.normal = landBump(_surface.normal, _surface.position, lift);
+        // Clouds pass over the plain.
+        float shade = smoothstep(0.50, 0.70, landFbm(wp.xz * 0.040 + float2(scn_frame.time * 0.010, scn_frame.time * 0.004)));
+        _surface.diffuse.rgb *= 1.0 - 0.30 * shade;
         """]
         return m
     }
 
-    /// Haven's hand-laid cobbles, worn away toward the grass.
+    /// Haven's landing field: cast concrete plates with painted markings.
     static func plaza() -> SCNNode {
-        let size = 1600
+        let size = 2048
         let image = Canvas.image(size, size) { c, s in
             var rng = RNG(seed: 3)
             func r(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * CGFloat(rng.next(int: 1000)) / 1000 }
-            let mid = s.width / 2, unit = s.width / 12.4
-            var radius: CGFloat = 0.5 * unit
-            let stones: [UInt32] = [0xFFE9C4, 0xF8D9AC, 0xF3CDA0, 0xFFF1D6, 0xEFC6A2, 0xF6D3B8]
-            while radius < 5.6 * unit {
-                let count = max(6, Int(2 * .pi * radius / (0.46 * unit)))
-                for i in 0..<count {
-                    let a = (CGFloat(i) + r(0, 0.22)) / CGFloat(count) * 2 * .pi + radius
-                    let p = CGPoint(x: mid + sin(a) * radius, y: mid + cos(a) * radius * 0.97)
-                    let x = Float((p.x - mid) / unit), z = Float((p.y - mid) / unit) + 0.6
-                    let plaza = simd_length(SIMD2(x * 0.92, z - 0.4)) - 3.75
-                    let path = min(abs(x + 0.2 * sin(z)), abs(z - 0.6 + 0.2 * sin(x))) - 0.5
-                    let out = min(plaza, path)
-                    if out > 0.15 || (out > -0.25 && rng.next(int: 3) == 0) { continue }
-                    let w = 2 * .pi * radius / CGFloat(count) * r(0.78, 0.92), h = 0.40 * unit * r(0.82, 0.96)
-                    c.saveGState()
-                    c.translateBy(x: p.x, y: p.y); c.rotate(by: -a + r(-0.06, 0.06))
-                    let rect = CGRect(x: -w / 2, y: -h / 2, width: w, height: h)
-                    let shape = { (q: CGRect) in CGPath(roundedRect: q, cornerWidth: min(q.width, q.height) * 0.38, cornerHeight: min(q.width, q.height) * 0.38, transform: nil) }
-                    c.setFillColor(Paint.ns(0xB98A62, 0.75).cgColor); c.addPath(shape(rect.offsetBy(dx: 1.5, dy: 5))); c.fillPath()
-                    let color = Paint.ns(stones[rng.next(int: stones.count)])
-                    c.setFillColor(color.cgColor); c.addPath(shape(rect)); c.fillPath()
-                    c.setFillColor(color.blended(withFraction: 0.45, of: .white)!.cgColor); c.addPath(shape(rect.insetBy(dx: w * 0.14, dy: h * 0.2).offsetBy(dx: -1, dy: -h * 0.07))); c.fillPath()
-                    c.restoreGState()
-                }
-                radius += 0.43 * unit
+            let unit = s.width / 12.4
+            c.translateBy(x: s.width / 2, y: s.height / 2 - 0.2 * unit)
+            let tones: [UInt32] = [0xA89C87, 0x9F937E, 0xB1A590, 0x978B77, 0xABA08B]
+            let seam = Paint.ns(0x57503F)
+            func wedge(_ r0: CGFloat, _ r1: CGFloat, _ a0: CGFloat, _ a1: CGFloat) -> CGPath {
+                let p = CGMutablePath()
+                p.addArc(center: .zero, radius: r1 * unit, startAngle: a0, endAngle: a1, clockwise: false)
+                p.addArc(center: .zero, radius: max(0.001, r0) * unit, startAngle: a1, endAngle: a0, clockwise: true)
+                p.closeSubpath(); return p
             }
+            func slab(_ path: CGPath) {
+                c.setFillColor(Paint.ns(tones[rng.next(int: tones.count)]).cgColor); c.addPath(path); c.fillPath()
+                c.setStrokeColor(seam.cgColor); c.setLineWidth(5); c.addPath(path); c.strokePath()
+            }
+            // Four causeways, then the round field over them.
+            for k in 0..<4 {
+                c.saveGState(); c.rotate(by: CGFloat(k) * .pi / 2)
+                var y: CGFloat = 3.3
+                while y < 5.7 { slab(CGPath(rect: CGRect(x: -0.56 * unit, y: y * unit, width: 1.12 * unit, height: 0.78 * unit), transform: nil)); y += 0.8 }
+                c.restoreGState()
+            }
+            c.setFillColor(Paint.ns(0x7A705E).cgColor); c.fillEllipse(in: CGRect(x: -3.95 * unit, y: -3.95 * unit, width: 7.9 * unit, height: 7.9 * unit))
+            for (r0, r1, n, turn) in [(CGFloat(0), CGFloat(1.15), 6, CGFloat(0)), (1.15, 2.05, 12, 0.13), (2.05, 2.95, 18, 0), (2.95, 3.82, 24, 0.08)] {
+                for i in 0..<n { slab(wedge(r0, r1, CGFloat(i) / CGFloat(n) * 2 * .pi + turn, CGFloat(i + 1) / CGFloat(n) * 2 * .pi + turn)) }
+            }
+            // Wear, oil and scorch marks.
+            for _ in 0..<900 {
+                let a = r(0, 2 * .pi), q = 3.75 * sqrt(r(0, 1)) * unit, w = r(2, 10)
+                c.setFillColor(Paint.ns(rng.next(int: 2) == 0 ? 0x7D725E : 0xF4ECDA, 0.22).cgColor); c.fillEllipse(in: CGRect(x: cos(a) * q, y: sin(a) * q, width: w, height: w * r(0.5, 1)))
+            }
+            for _ in 0..<9 { let a = r(0, 2 * .pi), q = r(0.5, 3.2) * unit; Canvas.gradient(c, [(0, Paint.ns(0x6B5F4C, 0.20)), (1, Paint.ns(0x6B5F4C, 0))], radial: CGPoint(x: cos(a) * q, y: sin(a) * q), r(0.3, 0.8) * unit) }
+            // Painted rings, ticks like a compass and the name of the place.
+            let paint = Paint.ns(0xB8532A, 0.80)
+            c.setStrokeColor(paint.cgColor)
+            c.setLineWidth(0.10 * unit); c.strokeEllipse(in: CGRect(x: -3.45 * unit, y: -3.45 * unit, width: 6.9 * unit, height: 6.9 * unit))
+            c.setLineWidth(0.035 * unit); c.strokeEllipse(in: CGRect(x: -3.28 * unit, y: -3.28 * unit, width: 6.56 * unit, height: 6.56 * unit))
+            for i in 0..<48 {
+                let a = CGFloat(i) / 48 * 2 * .pi, long: CGFloat = i % 4 == 0 ? 0.30 : 0.14
+                c.setLineWidth((i % 4 == 0 ? 0.06 : 0.03) * unit)
+                c.move(to: CGPoint(x: cos(a) * 3.28 * unit, y: sin(a) * 3.28 * unit)); c.addLine(to: CGPoint(x: cos(a) * (3.28 - long) * unit, y: sin(a) * (3.28 - long) * unit)); c.strokePath()
+            }
+            c.saveGState()
+            c.scaleBy(x: 1, y: -1)
+            let name = NSAttributedString(string: "HAVEN", attributes: [.font: Lettering.sign(0.46 * unit), .foregroundColor: Paint.ns(0xEFE6D0, 0.75), .kern: 0.12 * unit])
+            let w = name.size()
+            name.draw(at: CGPoint(x: -w.width / 2, y: -2.82 * unit))
+            c.restoreGState()
         }
         let plane = SCNPlane(width: 12.4, height: 12.4)
         plane.widthSegmentCount = 24; plane.heightSegmentCount = 24
-        let m = Materials.clay(.white, rough: 0.9)
+        let m = Materials.clay(.white, rough: 0.82, grain: .stone)
         m.diffuse.contents = image
         m.diffuse.mipFilter = .linear
         m.diffuse.maxAnisotropy = 8
@@ -236,12 +370,11 @@ enum Terrain3D {
         return n
     }
 
-    /// Dashed lines between the plots, like stitching.
+    /// Survey lines between the plots, with a cross at every corner.
     static func gridLines() -> SCNNode {
         var mesh = Mesh()
-        func dash(_ a: SIMD2<Float>, _ b: SIMD2<Float>) {
-            let d = simd_normalize(b - a), s = SIMD2(-d.y, d.x) * 0.05, base = UInt32(mesh.positions.count)
-            let steps = 3
+        func strip(_ a: SIMD2<Float>, _ b: SIMD2<Float>, _ width: Float, _ steps: Int) {
+            let d = simd_normalize(b - a), s = SIMD2(-d.y, d.x) * width, base = UInt32(mesh.positions.count)
             for i in 0...steps {
                 let p = a + (b - a) * Float(i) / Float(steps)
                 let h = max(height(p.x, p.y), waterLevel + planet(p) + 0.03) + 0.045
@@ -250,8 +383,9 @@ enum Terrain3D {
             }
         }
         func line(_ a: SIMD2<Float>, _ b: SIMD2<Float>) {
-            let n = 7
-            for i in 0..<n { let t = (Float(i) + 0.22) / Float(n), u = (Float(i) + 0.78) / Float(n); dash(a + (b - a) * t, a + (b - a) * u) }
+            strip(a, b, 0.012, 30)
+            let d = simd_normalize(b - a) * 0.34
+            strip(a, a + d, 0.030, 4); strip(b - d, b, 0.030, 4)
         }
         for row in 0...MapGen.rows { for col in 0..<MapGen.columns {
             if row == 3 && MapGen.townCols.contains(col) { continue }
@@ -263,7 +397,7 @@ enum Terrain3D {
             let a = centre(row: row, col: col) - tile / 2
             line(a, a + SIMD2(0, tile))
         } }
-        let m = Materials.glow(Paint.ns(0xFFFDF0)); m.isDoubleSided = true; m.transparency = 0.8
+        let m = Materials.glow(Paint.ns(0xFFF3D6), 0.95); m.isDoubleSided = true; m.transparency = 0.55
         let n = SCNNode(geometry: mesh.geometry(m)); n.castsShadow = false
         return n
     }
@@ -271,19 +405,39 @@ enum Terrain3D {
     static func water() -> SCNNode {
         let plane = SCNPlane(width: 9, height: 26)
         plane.widthSegmentCount = 40; plane.heightSegmentCount = 110
-        let m = Materials.clay(Paint.ns(0x39C2EA), rough: 0.08)
-        m.transparency = 0.74
+        let m = SCNMaterial()
+        m.lightingModel = .physicallyBased
+        m.diffuse.contents = Paint.ns(0x1E5C64)
+        m.roughness.contents = 0.10
+        m.metalness.contents = 0.0
+        m.transparency = 0.82
         m.shaderModifiers = [.geometry: """
         #pragma body
         float2 w = _geometry.position.xy;
-        _geometry.position.z = -(w.x + 12.5) * (w.x + 12.5) / 300.0 - w.y * w.y / 300.0 + 0.012 * sin(w.x * 5.0 + scn_frame.time * 1.6) + 0.012 * sin(w.y * 4.0 - scn_frame.time * 2.1);
+        _geometry.position.z = -(w.x + 12.5) * (w.x + 12.5) / 300.0 - w.y * w.y / 300.0;
         """, .surface: """
+        #pragma declaration
+        float pondHash(float2 p) {
+            uint2 q = uint2(int2(floor(p)));
+            uint h = q.x * 374761393u + q.y * 668265263u;
+            h = (h ^ (h >> 13)) * 1274126177u;
+            return float((h ^ (h >> 16)) & 0xFFFFu) / 65535.0;
+        }
+        float pondNoise(float2 p) {
+            float2 f = fract(p), u = f * f * (3.0 - 2.0 * f), o = floor(p) + 0.5;
+            return mix(mix(pondHash(o), pondHash(o + float2(1, 0)), u.x), mix(pondHash(o + float2(0, 1)), pondHash(o + float2(1, 1)), u.x), u.y);
+        }
+        float pond(float2 p, float t) {
+            return pondNoise(p * 2.2 + float2(t * 0.25, -t * 0.80)) * 0.55 + pondNoise(p * 5.1 + float2(-t * 0.45, -t * 1.20)) * 0.30 + pondNoise(p * 11.0 + float2(t * 0.6, -t * 1.6)) * 0.15;
+        }
         #pragma body
         float3 wp = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
         float t = scn_frame.time;
-        float a = sin(wp.x * 3.1 + sin(wp.z * 2.0 + t) * 1.2 + t * 0.6) + sin(wp.z * 4.3 - t * 1.5 + sin(wp.x * 2.7) * 1.4);
-        float foam = smoothstep(1.45, 1.8, a);
-        _surface.diffuse.rgb = mix(_surface.diffuse.rgb, float3(0.85, 1.0, 1.0), foam * 0.75);
+        float e = 0.03, h = pond(wp.xz, t);
+        float3 tilt = normalize(float3(h - pond(wp.xz + float2(e, 0), t), e * 5.5, h - pond(wp.xz + float2(0, e), t)));
+        _surface.normal = normalize((scn_frame.viewTransform * float4(tilt, 0.0)).xyz);
+        float glint = smoothstep(0.66, 0.80, h);
+        _surface.diffuse.rgb = mix(_surface.diffuse.rgb * (0.65 + 0.7 * h), float3(0.62, 0.74, 0.72), glint * 0.35);
         """]
         plane.materials = [m]
         let node = SCNNode(geometry: plane)

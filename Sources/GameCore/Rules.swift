@@ -32,6 +32,12 @@ public enum RulesEngine {
         }
     }
 
+    /// The same for a real plot; a crater is as good as any mountain.
+    public static func baseQuality(_ type: Resource, plot: Plot) -> Int {
+        if plot.crater == true && type == .ferrite { return 3 }
+        return baseQuality(type, terrain: plot.terrain, lumiteQuality: plot.lumiteQuality)
+    }
+
     /// +1 when the same resource runs on an orthogonally adjacent owned plot.
     public static func scaleBonus(plot: Plot, plots: [Plot]) -> Int {
         let hauler = plot.hauler
@@ -85,11 +91,13 @@ public enum RulesEngine {
         public var struckPlot: Int?
         /// The trade of the hauler that was lost there.
         public var lostHauler: Resource?
-        /// Whose farms the Snackwings picked.
+        /// Whose farms the Glasswings picked.
         public var victim: Int?
         public var perPlayer: [PlayerHarvest]
         public var yields: [PlotYield]
         public var colonyCollapsed: Bool
+        /// What raiders took from the shops, or a convoy brought them.
+        public var shelves: [Resource: Int]?
     }
 
     /// Resolve one harvest: global event, energy, production, spoilage,
@@ -117,10 +125,11 @@ public enum RulesEngine {
             var talentLeft = 2
 
             func yield(of plot: Plot, _ type: Resource) -> (amount: Int, normal: Int) {
-                var amount = baseQuality(type, terrain: plot.terrain, lumiteQuality: plot.lumiteQuality)
+                var amount = baseQuality(type, plot: plot)
                 if type == .lumite && amount == 0 { return (0, 0) } // no deposit, nothing to mine
                 amount += rng.next(int: 2) + scaleBonus(plot: plot, plots: state.plots)
                     + learningBonus(playerID: pid, type: type, plots: state.plots)
+                if plot.crater == true && (type == .ferrite || type == .lumite) { amount += Rules.craterBonus }
                 if race.harvestTalent == type && talentLeft > 0 {
                     amount += 1
                     talentLeft -= 1
@@ -201,6 +210,9 @@ public enum RulesEngine {
             }
         }
 
+        let shelves = event == .raiderShip || event == .tradeConvoy
+            ? state.depotStock.reduce(into: [Resource: Int]()) { $0[$1.key] = $1.value - (before.depotStock[$1.key] ?? 0) } : nil
+
         // 4) Colony collapse: nobody anywhere has grain AND voltite.
         let totalGrain = state.players.reduce(0) { $0 + $1.amount(.grain) } + (state.depotStock[.grain] ?? 0)
         let totalVoltite = state.players.reduce(0) { $0 + $1.amount(.voltite) } + (state.depotStock[.voltite] ?? 0)
@@ -210,7 +222,7 @@ public enum RulesEngine {
                                    lostHauler: struck.flatMap { before.plots[$0].hauler?.type },
                                    victim: event == .locustSwarm ? leader : nil,
                                    perPlayer: reports, yields: yields.sorted { $0.plotID < $1.plotID },
-                                   colonyCollapsed: collapsed)
+                                   colonyCollapsed: collapsed, shelves: shelves)
         state.rng = rng
         state.lastHarvest = report
         return report

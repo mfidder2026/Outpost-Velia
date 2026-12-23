@@ -50,7 +50,12 @@ final class Jukebox {
                 heard = max(heard, (sum / Float(max(1, b.frameLength))).squareRoot())
             } }
         }
-        do { try engine.start(); running = true } catch { NSLog("Velia plays in silence: \(error)"); return }
+        // macOS stops the engine whenever the output changes: headphones in or
+        // out, AirPods, a display with speakers, waking from sleep.
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in self?.recover() }
+        wired = true
+        // The loudspeakers can be busy at launch; then `update` keeps trying.
+        do { try engine.start(); running = true } catch { NSLog("Velia waits for the loudspeakers: \(error)") }
         studio.async { [self] in
             for song in [Score.title, .night, .day, .market, .harvest, .finale] {
                 let b = buffer(song.render())
@@ -72,7 +77,22 @@ final class Jukebox {
         return b
     }
 
+    /// Starts the engine again and picks the music up where the game is.
+    private func recover() {
+        guard running else { return }
+        engine.reset()
+        do { try engine.start() } catch { NSLog("Velia lost its sound: \(error)"); return }
+        decks.forEach { $0.stop() }
+        voices.forEach { $0.stop() }
+        playing = nil
+        change()
+    }
+
+    private var lastCheck: Float = 0
+    private var wired = false
+
     func play(_ e: Effect, volume: Float = 1) {
+        if running && !engine.isRunning { recover() }
         guard running, effectVolume > 0.01, let b = effects[e] else { return }
         let v = voices[nextVoice]
         nextVoice = (nextVoice + 1) % voices.count
@@ -101,6 +121,13 @@ final class Jukebox {
 
     /// Crossfades, and pushes the tempo when the clock runs out.
     func update(_ dt: Float, rush: Float, quiet: Bool) {
+        // Now and then, look whether the sound has been taken away, or was never there.
+        lastCheck += dt
+        if lastCheck > 1 {
+            lastCheck = 0
+            if running { if !engine.isRunning { recover() } }
+            else if wired, (try? engine.start()) != nil { running = true; playing = nil; change() }
+        }
         guard running else { return }
         duck = follow(duck, quiet ? 0.35 : 1, 5, dt)
         for i in 0..<2 {

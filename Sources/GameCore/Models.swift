@@ -84,10 +84,17 @@ public enum GameMode: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    public var hasLumite: Bool { self == .tournament }
-    public var hasLandAuctions: Bool { self != .beginner }
+    /// Rich Lumite lodes hidden in the ground. Every game has some; the rush
+    /// has more of it, and raiders who come for it.
+    public var lodes: Int { self == .tournament ? 3 : 2 }
 
-    /// Raiders steal Ferrite in standard, all Lumite in tournament.
+    /// What the export ship may offer for Lumite, in steps of ten. Outside the
+    /// rush it is a welcome extra, not the whole game.
+    public var lumitePrices: ClosedRange<Int> { self == .tournament ? 50...150 : 40...90 }
+    /// The short charter only has a lot for sale now and then.
+    public var auctionsEveryRound: Bool { self != .beginner }
+
+    /// Raiders empty the shops; in the rush they also take everybody's Lumite.
     public var pirateTargetsLumite: Bool { self == .tournament }
 
     /// Beginner: unlimited H.A.U.L.E.R.s at a fixed price, no Ferrite drain.
@@ -122,10 +129,10 @@ public enum Race: String, Codable, CaseIterable, Sendable, Identifiable {
         switch self {
         case .hummock: "Bramble"
         case .lumoth: "Nocti"
-        case .crustok: "Pinch"
+        case .crustok: "Krag"
         case .octari: "Madame Oolu"
         case .tincan: "Rivet"
-        case .petalin: "Fleurbelle"
+        case .petalin: "Vesper"
         case .axolu: "Gill"
         case .stiltling: "Professor Lank"
         }
@@ -133,40 +140,40 @@ public enum Race: String, Codable, CaseIterable, Sendable, Identifiable {
 
     public var blurb: String {
         switch self {
-        case .hummock: "A walking hill with a vegetable garden on its back. Has never been in a hurry."
-        case .lumoth: "Left home to find the brightest light in the galaxy. Keeps bumping into lamps."
-        case .crustok: "Retired pit boss. One claw for digging, one claw for pointing at people."
-        case .octari: "Ran three restaurants at once. Fired from all three for tasting everything."
-        case .tincan: "Won its own freedom in a card game. Still not sure what to do with it."
-        case .petalin: "Talks to crops. The crops talk back. They gossip."
-        case .axolu: "Generates a mild current when happy. Please do not hug near electronics."
-        case .stiltling: "Three eyes, two doctorates, zero common sense. Here for the Grummle."
+        case .hummock: "Eleven hundred years old and mostly moss. Has never been in a hurry and sees no reason to start."
+        case .lumoth: "Night pilot. Followed one light too many and ended up here. Navigates by stars, lamps and poor decisions."
+        case .crustok: "Thirty years a pit boss. One claw for digging, one for making a point."
+        case .octari: "Ran three restaurants and one small kingdom. Left all four shortly before the audit."
+        case .tincan: "Won its own freedom in a card game. Still counting cards, just in case."
+        case .petalin: "Botanist, and a botanical specimen. Talks to the crops. The crops have opinions."
+        case .axolu: "Deep-water engineer. Carries a mild current when content. Shake hands at your own risk."
+        case .stiltling: "Three eyes, two doctorates, no common sense. Here to prove that the Umber exists."
         }
     }
 
     public var talentName: String {
         switch self {
-        case .hummock: "Homebody"
+        case .hummock: "Deep Roots"
         case .lumoth: "Featherlight"
         case .crustok: "Big Claw"
         case .octari: "Eight Hands"
         case .tincan: "Low Appetite"
         case .petalin: "Green Thumb"
         case .axolu: "Live Wire"
-        case .stiltling: "Grummle Expert"
+        case .stiltling: "Umber Expert"
         }
     }
 
     public var talent: String {
         switch self {
-        case .hummock: "Starts with $300 extra and has 20% more time. Great for your first game."
+        case .hummock: "Starts with $300 extra and has 20% more time. A good choice for a first game."
         case .lumoth: "Walks 25% faster and is never slowed by water or mountains."
         case .crustok: "Your first two Ferrite haulers dig up 1 extra each round."
         case .octari: "Pays half price for hauler equipment."
         case .tincan: "Needs 1 less Grain every round."
         case .petalin: "Your first two Grain haulers grow 1 extra each round."
         case .axolu: "Your first two Voltite haulers make 1 extra each round."
-        case .stiltling: "Earns double for every Grummle caught."
+        case .stiltling: "Earns double whenever the Umber is caught."
         }
     }
 
@@ -244,7 +251,9 @@ public struct Plot: Codable, Sendable, Hashable, Identifiable {
     public var hauler: Hauler?
     public var lumiteQuality: Int      // 0...3, tournament only
     public var forSale: Bool
-    public var surveyed: Bool          // lumiteQuality revealed via Survey Office
+    public var surveyed: Bool          // lumiteQuality known to the whole colony
+    /// A meteor came down here: the richest ground on the planet.
+    public var crater: Bool?
 
     public init(id: Int, row: Int, col: Int, terrain: Terrain,
                 lumiteQuality: Int = 0, forSale: Bool = false, surveyed: Bool = false) {
@@ -309,6 +318,8 @@ public enum Rules {
     public static let haulerBasePrice = 100
     public static let haulerSpikePrice = 1000
     public static let haulerResale = 50
+    /// What a ground sample takes out of a building turn.
+    public static let surveySeconds = 4.0
     public static let landAnchorPrice = 130
     public static let baseBuildTime: Double = 45
     public static let grummleBounty: [(minRound: Int, bounty: Int)] = [
@@ -341,4 +352,6 @@ public enum Rules {
 
     /// Most units of a crop the weather allows on one plot.
     public static let maxYield = 8
+    /// What every mine in a meteor crater digs up on top of the rest.
+    public static let craterBonus = 2
 }

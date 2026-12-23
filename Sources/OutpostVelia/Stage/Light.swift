@@ -3,6 +3,34 @@ import AppKit
 import simd
 import Forge
 
+/// A camera on a crane: it gathers speed, slows down before it arrives, and is
+/// never quite still.
+struct Crane {
+    private(set) var eye: V3, target: V3
+    private var eyePace = V3.zero, targetPace = V3.zero
+
+    init(eye: V3, target: V3) { self.eye = eye; self.target = target }
+
+    mutating func cut(eye: V3, target: V3) { self = Crane(eye: eye, target: target) }
+
+    /// `glide` is how quickly it follows; about 2 to 5.
+    mutating func move(eye to: V3, target look: V3, glide: Float, _ dt: Float) {
+        let k = glide * 2, n = max(1, Int((dt * k / 0.2).rounded(.up))), h = dt / Float(n)
+        for _ in 0..<n {
+            eyePace += ((to - eye) * k * k - eyePace * 2 * k) * h; eye += eyePace * h
+            targetPace += ((look - target) * k * k - targetPace * 2 * k) * h; target += targetPace * h
+        }
+    }
+
+    /// The slow breathing of a hand-held camera, smaller than you notice.
+    func place(_ camera: SCNNode, clock: Float, shake: V3 = .zero) {
+        let far = simd_distance(eye, target), t = clock * 0.16
+        let drift = V3(Noise.value(V3(t, 1.5, 0)), Noise.value(V3(t, 5.5, 3)) * 0.6, Noise.value(V3(t, 9.5, 7)) * 0.4) * far * 0.006
+        camera.simdPosition = eye + drift + shake
+        camera.gaze(target + shake * 0.5)
+    }
+}
+
 /// Sky, sun and air. One look for every scene, in a few moods.
 enum Light {
 
@@ -13,71 +41,56 @@ enum Light {
         var elevation: Float, heading: Float
         var stars: CGFloat = 0
         var aurora = false
+        /// How cloudy it is, 0...1.
+        var cover: Float = 0.8
     }
 
-    static let day = Look(zenith: 0x2E9BEA, middle: 0x7CD3F7, horizon: 0xFFF0D2, ground: 0xB9D98B,
-                          sun: 0xFFF1D6, sunPower: 860, skyPower: 0.85, elevation: 0.95, heading: 0.6)
-    static let dawn = Look(zenith: 0x5FA8F0, middle: 0xFFC9D6, horizon: 0xFFE9B8, ground: 0xC7D796,
-                           sun: 0xFFDDB0, sunPower: 840, skyPower: 0.85, elevation: 0.62, heading: -0.9)
-    static let golden = Look(zenith: 0x4B8FE0, middle: 0xFFCF9E, horizon: 0xFFE08A, ground: 0xD2CB7E,
-                             sun: 0xFFCF8A, sunPower: 960, skyPower: 0.95, elevation: 0.72, heading: 1.0)
-    static let dusk = Look(zenith: 0x5B6BE0, middle: 0xF2A0C8, horizon: 0xFFC59A, ground: 0xBFA5B0,
-                           sun: 0xFFC2A0, sunPower: 1050, skyPower: 1.25, elevation: 0.80, heading: 1.3, stars: 0.35)
-    static let aurora = Look(zenith: 0x27358F, middle: 0x4C7FD6, horizon: 0x9BE8D8, ground: 0x7FA8B8,
-                             sun: 0xDCE6FF, sunPower: 960, skyPower: 1.45, elevation: 0.9, heading: -0.4, stars: 1, aurora: true)
+    static let day = Look(zenith: 0x2468A0, middle: 0x7FB4CC, horizon: 0xDFE3DA, ground: 0xC9B084,
+                          sun: 0xFFEBCB, sunPower: 1500, skyPower: 1.12, elevation: 0.74, heading: 0.75)
+    static let dawn = Look(zenith: 0x4A7794, middle: 0xD9AE9A, horizon: 0xF3D3A6, ground: 0xC0A67A,
+                           sun: 0xFFE2C0, sunPower: 1660, skyPower: 1.80, elevation: 0.46, heading: -0.95, cover: 1)
+    static let golden = Look(zenith: 0x3B7089, middle: 0xD6A379, horizon: 0xF2C184, ground: 0xC19C63,
+                             sun: 0xFFD09A, sunPower: 1640, skyPower: 1.50, elevation: 0.50, heading: 1.05, cover: 0.9)
+    static let dusk = Look(zenith: 0x3A4A7C, middle: 0xB0727F, horizon: 0xEBA37A, ground: 0xA98476,
+                           sun: 0xFFD2B4, sunPower: 1720, skyPower: 2.15, elevation: 0.52, heading: 1.3, stars: 0.5, cover: 1)
+    static let aurora = Look(zenith: 0x223C74, middle: 0x44809C, horizon: 0xB0D8CA, ground: 0x93AFAA,
+                             sun: 0xE2ECFA, sunPower: 1600, skyPower: 2.35, elevation: 0.72, heading: -0.5, stars: 1, aurora: true, cover: 0.35)
 
-    /// Panorama (2:1) used both as backdrop and as ambient light.
-    static func sky(_ look: Look, width: Int = 2048, backdrop: Bool = true) -> NSImage {
+    /// From the world towards the sun.
+    static func direction(_ look: Look) -> V3 {
+        V3(sin(look.heading) * cos(look.elevation), sin(look.elevation), cos(look.heading) * cos(look.elevation))
+    }
+
+    /// The sky as a light source (2:1). What you see of it is drawn by `Sky`.
+    static func sky(_ look: Look, width: Int = 256) -> NSImage {
         Canvas.image(width, width / 2) { c, size in
-            let mid = size.height / 2
-            // As a light source the ground is a neutral warm reflector; green
-            // bounce light would make every cream surface look seasick.
-            let floor = backdrop ? Paint.ns(look.ground) : Paint.ns(look.ground).blended(withFraction: 0.75, of: Paint.ns(0xE8D3C2))!
-            Canvas.gradient(c, [(0, Paint.ns(look.zenith)), (0.26, Paint.ns(look.zenith).blended(withFraction: 0.45, of: Paint.ns(look.middle))!),
-                                (0.455, Paint.ns(look.middle)), (0.5, Paint.ns(look.horizon)),
-                                (0.53, backdrop ? Paint.ns(look.horizon) : floor), (1, backdrop ? Paint.ns(look.middle) : floor.blended(withFraction: 0.2, of: .black)!)],
+            // The ground is a neutral warm reflector; green bounce light would
+            // make every cream surface look seasick.
+            let floor = Paint.ns(look.ground).blended(withFraction: 0.6, of: Paint.ns(0xDCC8B4))!
+            Canvas.gradient(c, [(0, Paint.ns(look.zenith)), (0.33, Paint.ns(look.zenith).blended(withFraction: 0.35, of: Paint.ns(look.middle))!),
+                                (0.425, Paint.ns(look.middle)), (0.495, Paint.ns(look.horizon)), (0.515, floor.blended(withFraction: 0.25, of: .black)!), (1, floor.blended(withFraction: 0.55, of: .black)!)],
                             from: .zero, to: CGPoint(x: 0, y: size.height))
-            guard backdrop else { return }
-            var seed: UInt64 = 7
-            func random() -> CGFloat { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return CGFloat((seed >> 33) % 10000) / 10000 }
-            if look.stars > 0 {
-                for _ in 0..<900 {
-                    let y = random() * mid * 0.86, r = 0.6 + random() * 1.7
-                    c.setFillColor(NSColor.white.withAlphaComponent(look.stars * (0.25 + random() * 0.75) * (1 - y / mid * 0.8)).cgColor)
-                    c.fillEllipse(in: CGRect(x: random() * size.width, y: y, width: r, height: r))
-                }
-            }
-            if look.aurora {
-                for band in 0..<4 {
-                    for i in 0..<260 {
-                        let x = CGFloat(i) / 260 * size.width
-                        let y = mid * (0.46 + 0.10 * sin(CGFloat(i) * 0.048 + CGFloat(band) * 1.7) + CGFloat(band) * 0.06)
-                        let color = [Paint.ns(0x6BFFC8), Paint.ns(0x7FE8FF), Paint.ns(0xC79BFF), Paint.ns(0x8CFFB0)][band]
-                        let h = mid * (0.26 + 0.10 * sin(CGFloat(i) * 0.11 + CGFloat(band)))
-                        c.saveGState()
-                        c.clip(to: CGRect(x: x, y: y - h, width: size.width / 260 + 1, height: h))
-                        Canvas.gradient(c, [(0, color.withAlphaComponent(0)), (1, color.withAlphaComponent(0.34))], from: CGPoint(x: x, y: y - h), to: CGPoint(x: x, y: y))
-                        c.restoreGState()
-                    }
-                }
-            }
         }
     }
 
-    private static var cache: [String: (NSImage, NSImage)] = [:]
+    private static var cache: [String: NSImage] = [:]
 
     /// Puts sky, ambient light, sun and fog into a scene.
     @discardableResult
     static func install(_ look: Look, in scene: SCNScene, reach: CGFloat = 26, fog: ClosedRange<CGFloat>? = nil,
-                        target: V3 = .zero) -> SCNNode {
+                        target: V3 = .zero, seenBy camera: SCNNode? = nil) -> SCNNode {
         let key = "\(look.zenith)-\(look.middle)-\(look.sun)"
-        let images = cache[key] ?? (sky(look), sky(look, width: 256, backdrop: false))
-        cache[key] = images
-        scene.background.contents = images.0
-        scene.lightingEnvironment.contents = images.1
+        let image = cache[key] ?? sky(look)
+        cache[key] = image
+        scene.background.contents = Paint.ns(look.horizon)
+        scene.lightingEnvironment.contents = image
         scene.lightingEnvironment.intensity = look.skyPower
+        if let camera {
+            camera.childNode(withName: "dome", recursively: false)?.removeFromParentNode()
+            camera.addChildNode(Sky.dome(look))
+        }
         if let fog {
-            scene.fogColor = Paint.ns(look.horizon).blended(withFraction: 0.35, of: Paint.ns(look.middle))!
+            scene.fogColor = Paint.ns(look.horizon).blended(withFraction: 0.18, of: Paint.ns(look.middle))!
             scene.fogStartDistance = fog.lowerBound
             scene.fogEndDistance = fog.upperBound
             scene.fogDensityExponent = 1.4
@@ -93,15 +106,15 @@ enum Light {
         light.shadowMode = .forward
         light.shadowMapSize = CGSize(width: 4096, height: 4096)
         light.shadowSampleCount = 16
-        light.shadowRadius = 5
+        light.shadowRadius = 3.5
         light.shadowBias = 3
-        light.shadowColor = Paint.ns(0x3A2A66, 0.42)
+        light.shadowColor = Paint.ns(0x141E33, 0.80)
         light.automaticallyAdjustsShadowProjection = false
         light.orthographicScale = reach
         light.zNear = 1
         light.zFar = 160
         sun.light = light
-        let d = V3(sin(look.heading) * cos(look.elevation), sin(look.elevation), cos(look.heading) * cos(look.elevation))
+        let d = direction(look)
         sun.simdPosition = target + d * 70
         sun.simdLook(at: target)
         scene.rootNode.addChildNode(sun)
@@ -116,17 +129,46 @@ enum Light {
         camera.zFar = 400
         camera.wantsHDR = true
         camera.wantsExposureAdaptation = false
-        camera.exposureOffset = -0.15
+        camera.exposureOffset = 0.12
         camera.averageGray = 0.18
         camera.whitePoint = 1.0
-        camera.bloomIntensity = bloom ? 0.35 : 0
-        camera.bloomThreshold = 1.1
-        camera.bloomBlurRadius = 10
-        camera.saturation = 1.12
-        camera.contrast = 0.04
-        camera.screenSpaceAmbientOcclusionIntensity = 0.7
-        camera.screenSpaceAmbientOcclusionRadius = 0.35
+        camera.bloomIntensity = bloom ? 0.45 : 0
+        camera.bloomThreshold = 1.0
+        camera.bloomBlurRadius = 14
+        camera.screenSpaceAmbientOcclusionIntensity = 1.1
+        camera.screenSpaceAmbientOcclusionRadius = 0.45
+        camera.screenSpaceAmbientOcclusionBias = 0.02
+        camera.colorGrading.contents = grade
+        camera.colorGrading.intensity = 1
+        camera.vignettingPower = 0.9
+        camera.vignettingIntensity = 0.38
         node.camera = camera
         return node
     }
+
+    /// Blurs what is in front of and behind `distance`, as a real lens does.
+    static func lens(_ node: SCNNode, focus distance: Float?, stop: CGFloat = 0.3) {
+        guard let camera = node.camera else { return }
+        camera.wantsDepthOfField = distance != nil
+        guard let distance else { return }
+        camera.focusDistance = CGFloat(distance)
+        camera.fStop = stop
+        camera.apertureBladeCount = 7
+        camera.focalBlurSampleCount = 20
+    }
+
+    /// The print: a gentle film curve, cool shadows, warm light, quiet colour.
+    private static let grade: CGImage = {
+        let n = 32
+        return Canvas.raw(n * n, n) { x, y in
+            let r = Float(x % n) / Float(n - 1), b = Float(x / n) / Float(n - 1), g = Float(y) / Float(n - 1)
+            var c = V3(r, g, b)
+            let light = simd_dot(c, V3(0.2126, 0.7152, 0.0722))
+            c = mix(V3(repeating: light), c, 0.80)
+            c = c + (c * c * (3 - 2 * c) - c) * 0.20                       // contrast
+            c += V3(-0.006, 0.004, 0.022) * (1 - smooth(light * 2.4))       // shadows towards petrol
+            c += V3(0.016, 0.006, -0.016) * smooth(light * 1.6 - 0.4)       // light towards straw
+            return c
+        }
+    }()
 }

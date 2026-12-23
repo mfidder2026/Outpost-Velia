@@ -11,8 +11,7 @@ public enum AIBrain {
         var scores: [Resource: Int] = [.grain: 0, .voltite: 0, .ferrite: 0, .lumite: 0]
         for plot in state.plotsOf(playerID) where plot.hauler == nil {
             for resource in Resource.allCases where resource != .lumite || plot.surveyed {
-                scores[resource]! += RulesEngine.baseQuality(resource, terrain: plot.terrain,
-                                                            lumiteQuality: plot.lumiteQuality)
+                scores[resource]! += RulesEngine.baseQuality(resource, plot: plot)
             }
         }
         if let talent = state.players[playerID].race.harvestTalent { scores[talent]! += 2 }
@@ -37,10 +36,9 @@ public enum AIBrain {
     public static func plotValue(_ state: GameState, plotID: Int, playerID: Int) -> Int {
         let plot = state.plots[plotID]
         var value = plot.terrain == .plains ? 2 : 3
-        if state.mode.hasLumite {
-            if plot.surveyed { value += plot.lumiteQuality * 3 / 2 }
-            else if plot.terrain != .river { value += 1 } // lottery ticket
-        }
+        if plot.surveyed { value += plot.lumiteQuality * 3 / 2 }
+        else if plot.terrain != .river { value += 1 } // lottery ticket
+        if plot.crater == true { value += 3 }
         // Synergy with land already owned next door.
         let neighbours = state.plots.filter {
             $0.owner == playerID && $0.id != plotID
@@ -87,11 +85,16 @@ public enum AIBrain {
         case .land(let plotID):
             guard state.plots[plotID].owner != pid else { return nil }
             let value = Double(plotValue(state, plotID: plotID, playerID: pid))
-            // Late land has fewer harvests left to earn itself back.
-            let horizon = 0.5 + 0.5 * Double(state.totalRounds - state.round) / Double(state.totalRounds)
-            let worth = Double(state.landPrice) * (0.55 + 0.18 * value) * (0.75 + 0.5 * mood) * horizon
-            let reserve = 150.0
-            return .init(limit: min(worth, Double(player.money) - reserve), target: 0, patience: 0.5, pause: pause)
+            // Late land has fewer harvests left to earn itself back, but it
+            // always counts in full for the score: never stop at a bargain.
+            let horizon = 0.8 + 0.2 * Double(state.totalRounds - state.round) / Double(state.totalRounds)
+            let rich = 1 + min(0.7, Double(player.money) / 5000)
+            var worth = Double(state.landPrice) * (0.9 + 0.2 * value) * (0.75 + 0.6 * mood) * (0.6 + 0.4 * skill) * horizon * rich
+            worth = min(worth, Double(Rules.landScorePerPlot) * (state.plots[plotID].crater == true ? 1.4 : 0.95))
+            // Keep enough for a hauler on each of the first empty plots.
+            let empty = state.plotsOf(pid).filter { $0.hauler == nil }.count
+            let reserve = 120 + 130 * Double(min(2, empty))
+            return .init(limit: min(worth, Double(player.money) - reserve), target: 0, patience: 0.7, pause: pause * 0.7)
 
         case .goods(let resource):
             let need = f.need[pid], amount = player.amount(resource)
@@ -121,16 +124,21 @@ public enum AIBrain {
         }
         let here = f.price[pid]
         let progress = 1 - f.timer / f.timerTotal
+        // Ends exactly on the mark, whatever the length of a tick: goods only
+        // change hands when two prices really meet.
         func toward(_ target: Double) -> Double {
-            abs(target - here) < f.span * 0.004 ? 0 : (target > here ? 1 : -1)
+            max(-1, min(1, (target - here) / (f.span / 3 * dt)))
         }
 
         guard let resource = f.resource else {
-            // Land: stay just ahead of the best rival, up to the limit.
+            // Land: stay just ahead of the best rival. The bids climb all
+            // through the auction; the real limit only shows at the end.
+            let nerve = 0.4 + 0.6 * min(1, progress / plan.patience)
+            let willing = f.timer <= TradingFloor.lastCall + 0.01 ? plan.limit : f.low + (plan.limit - f.low) * nerve
             let rival = f.roles.indices.filter { $0 != pid && f.roles[$0] == .buy && f.isActive($0) }
                 .map { f.price[$0] }.max()
-            let goal = rival.map { $0 + f.span * 0.05 } ?? f.low + 1
-            guard goal <= plan.limit, here < goal else { return 0 }
+            let goal = min(rival.map { $0 + f.span * 0.05 } ?? f.low + 1, willing)
+            guard goal >= (rival.map { $0 + 1 } ?? f.low), here < goal else { return 0 }
             if here + f.span / 3 * dt >= goal {
                 // Took the lead: catch a breath before answering the next bid.
                 let wobble = Double((f.arrivals &* 37 &+ pid &* 11) % 10) / 10
@@ -192,7 +200,7 @@ public enum AIBrain {
         }
         guard turn.timeRemaining > 7, !empties.isEmpty else { return .saloon }
 
-        if state.mode.hasLumite, let target = empties.first(where: { !$0.surveyed && $0.terrain != .river }) {
+        if let target = empties.first(where: { state.isUnexplored($0.id) }) {
             return .survey(target.id)
         }
         for type in wishList(state: state, playerID: pid, empties: empties)
@@ -208,7 +216,6 @@ public enum AIBrain {
         guard let pid = state.build?.turn?.playerID else { return false }
         switch action {
         case .survey(let plot):
-            state.build!.turn!.timeRemaining -= 4
             return state.survey(playerID: pid, plotID: plot)
         case .buy(let type):
             state.build!.turn!.timeRemaining -= 3
@@ -247,7 +254,7 @@ public enum AIBrain {
     static func bestPlot(for type: Resource, in plots: [Plot], state: GameState, playerID: Int) -> Plot? {
         var winner: (plot: Plot, score: Int)?
         for plot in plots where type != .lumite || plot.surveyed {
-            let quality = RulesEngine.baseQuality(type, terrain: plot.terrain, lumiteQuality: plot.lumiteQuality)
+            let quality = RulesEngine.baseQuality(type, plot: plot)
             guard quality > 0 else { continue }
             let friendly = state.plots.contains {
                 $0.owner == playerID && $0.hauler?.type == type

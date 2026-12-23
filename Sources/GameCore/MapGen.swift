@@ -51,17 +51,15 @@ public enum MapGen {
             return Plot(id: index, row: position.0, col: position.1, terrain: terrain)
         }
 
-        if mode.hasLumite {
-            assignLumiteClusters(to: &plots, rng: &rng)
-        }
+        assignLumiteClusters(to: &plots, lodes: mode.lodes, rng: &rng)
         return plots
     }
 
-    /// Tournament lumite: three "high" plots, ringed by "medium", then "low".
+    /// Hidden lumite: a few "high" plots, ringed by "medium", then "low".
     /// River plots cannot be mined, so they never count as deposits.
-    static func assignLumiteClusters(to plots: inout [Plot], rng: inout RNG) {
+    static func assignLumiteClusters(to plots: inout [Plot], lodes: Int, rng: inout RNG) {
         let candidates = plots.filter { $0.terrain != .river }.map(\.id)
-        let highs = Set(rng.shuffled(candidates).prefix(3))
+        let highs = Set(rng.shuffled(candidates).prefix(lodes))
 
         func neighbors(of id: Int) -> [Int] {
             let plot = plots[id]

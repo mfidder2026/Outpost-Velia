@@ -10,6 +10,7 @@ final class Exchange {
     let scene = SCNScene()
     let camera = Light.camera(fov: 33)
     private(set) var settlers: [Creature] = []
+    var folk: [Creature] { settlers + [sheldon, pip] }
     private let sheldon = Critters.sheldon()
     private let pip = Critters.pip()
     private let lines: [SCNNode]
@@ -19,6 +20,11 @@ final class Exchange {
     private let buySign = SCNNode(), sellSign = SCNNode()
     private let sellHouse = SCNNode(), buyHouse = SCNNode()
     private let prize = SCNNode()
+    /// What the Depot has left to sell, piece by piece on its counter.
+    private let shelf = SCNNode(), stockSign = SCNNode()
+    private var shown: (Resource, Int)?
+    /// Over every settler: how many they still want to sell or buy.
+    private var wares: [SCNNode] = []
     private var podiums: [SCNNode] = []
     private var lastSerial = 0
     private var flying: [(node: SCNNode, from: V3, to: V3, age: Float, life: Float, height: Float, pop: Bool)] = []
@@ -27,7 +33,7 @@ final class Exchange {
     private var mood: Story.Mood?
     private var clock: Float = 0
     private var eye = V3(0, 9.2, 17.2), target = V3(0, 0.75, 0)
-    private var eyeNow = V3(0, 11, 22), targetNow = V3(0, 0.75, 0)
+    private var crane = Crane(eye: V3(0, 9.2, 17.2), target: V3(0, 0.75, 0))
     private(set) var isPodium = false
     /// Called when a unit lands, with the length of the streak.
     var onTrade: ((TradingFloor.Trade) -> Void)?
@@ -37,96 +43,117 @@ final class Exchange {
 
     init() {
         lines = (0..<12).map { _ in
-            let b = SCNBox(width: 0.07, height: 0.02, length: 7.6, chamferRadius: 0.01)
+            let b = SCNBox(width: 0.035, height: 0.02, length: 7.6, chamferRadius: 0.01)
             b.materials = [Materials.glow(Paint.ns(0xFFFFFF))]
-            b.materials[0].transparency = 0.75
+            b.materials[0].transparency = 0.6
             let n = SCNNode(geometry: b); n.castsShadow = false
             return n
         }
         scene.rootNode.addChildNode(camera)
         build()
         set(mood: .day)
-        eyeNow = eye; targetNow = target; aim()
+        cut()
     }
 
     func set(mood new: Story.Mood) {
         guard new != mood else { return }
         mood = new
         let look = switch new { case .dawn: Light.dawn; case .day: Light.day; case .golden: Light.golden; case .dusk: Light.dusk; case .aurora: Light.aurora }
-        Light.install(look, in: scene, reach: 13, fog: 40...95)
+        Light.install(look, in: scene, reach: 13, fog: 40...95, seenBy: camera)
     }
 
     private func build() {
-        // Grass all round, curving away like the rest of the planet.
-        var lawn = Mesh()
-        let n = 121
+        // Steppe all round, table mountains behind, curving away like the planet.
+        func rise(_ x: Float, _ z: Float) -> Float {
+            let d = simd_length(SIMD2(x, z))
+            let hill = Noise.fbm(V3(x * 0.09, 3, z * 0.09), 3) * smooth((d - 11) / 12) * 2.2
+            return max(hill, Self.mesa(x, z)) - d * d / 260 - 0.12
+        }
+        var land = Mesh()
+        let n = 241
         for j in 0..<n { for i in 0..<n {
             let x = (Float(i) / Float(n - 1) * 2 - 1) * 46, z = (Float(j) / Float(n - 1) * 2 - 1) * 46 - 12
-            let d = simd_length(SIMD2(x, z))
-            let hill = Noise.fbm(V3(x * 0.09, 3, z * 0.09), 3) * smooth((d - 11) / 12) * 4
-            lawn.positions.append(V3(x, hill - d * d / 260 - 0.12, z))
-            lawn.normals.append(simd_normalize(V3(x / 130, 1, z / 130)))
-            let patch = Noise.fbm(V3(x * 0.3, 1, z * 0.3), 3)
-            lawn.colors.append(mix(Paint.hex(0x74C94F), Paint.hex(0xA9E05E), smooth(patch * 1.3 + 0.5)))
+            let h = rise(x, z), dx = (rise(x + 0.2, z) - h) / 0.2, dz = (rise(x, z + 0.2) - h) / 0.2
+            land.positions.append(V3(x, h, z))
+            land.normals.append(simd_normalize(V3(-dx, 1, -dz)))
+            land.colors.append(Terrain3D.steppe(x + 40, z + 25, Noise.fbm(V3(x * 0.3, 1, z * 0.3), 3)))
+            land.sway.append(simd_clamp(Self.mesa(x, z) * 2.2 - 0.5, 0, 1))
         } }
-        for j in 0..<(n - 1) { for i in 0..<(n - 1) { let a = UInt32(j * n + i), m = UInt32(n); lawn.indices += [a, a + m, a + 1, a + 1, a + m, a + m + 1] } }
-        scene.rootNode.addChildNode(SCNNode(geometry: lawn.geometry(Terrain3D.groundMaterial())))
-        func rise(_ x: Float, _ z: Float) -> Float { let d = simd_length(SIMD2(x, z)); return Noise.fbm(V3(x * 0.09, 3, z * 0.09), 3) * smooth((d - 11) / 12) * 4 - d * d / 260 - 0.12 }
+        for j in 0..<(n - 1) { for i in 0..<(n - 1) { let a = UInt32(j * n + i), m = UInt32(n); land.indices += [a, a + m, a + 1, a + 1, a + m, a + m + 1] } }
+        scene.rootNode.addChildNode(SCNNode(geometry: land.swayingGeometry(Terrain3D.groundMaterial(layered: true))))
 
-        // The stage itself: planks with a runner per settler.
-        scene.rootNode.addChildNode(Workshop.node("exchange-stage", cell: 0.075) { c in
+        // The trading deck: cast plates in a steel frame, a runner per settler.
+        scene.rootNode.addChildNode(Workshop.node("exchange-stage", cell: 0.075, finish: "enamel", material: Materials.enamel) { c in
             c.blend = 0.03
-            c.box(V3(0, -0.22, 0), V3(9.6, 0.10, 4.15), round: 0.12, Paint.hex(0xE7B37E))
-            for s in [Float(1), -1] { c.limb(V3(-9.6, -0.06, 4.2 * s), V3(9.6, -0.06, 4.2 * s), 0.13, 0.13, Paint.hex(0xFFE2B0)) }
-            for s in [Float(1), -1] { c.limb(V3(9.7 * s, -0.06, -4.2), V3(9.7 * s, -0.06, 4.2), 0.13, 0.13, Paint.hex(0xFFE2B0)) }
+            c.box(V3(0, -0.22, 0), V3(9.6, 0.10, 4.15), round: 0.12, Paint.dark)
+            for s in [Float(1), -1] { c.limb(V3(-9.6, -0.06, 4.2 * s), V3(9.6, -0.06, 4.2 * s), 0.13, 0.13, Paint.shell) }
+            for s in [Float(1), -1] { c.limb(V3(9.7 * s, -0.06, -4.2), V3(9.7 * s, -0.06, 4.2), 0.13, 0.13, Paint.shell) }
+            for s in [Float(1), -1] { for t in [Float(1), -1] { c.ball(V3(9.68 * s, -0.04, 4.2 * t), 0.21, Paint.signal, blend: 0.01) } }
         })
         let deck = SCNPlane(width: 19, height: 8.2)
-        let wood = Materials.clay(.white, rough: 0.8)
-        wood.diffuse.contents = Self.planks
-        wood.diffuse.maxAnisotropy = 8
-        deck.materials = [wood]
+        let plates = Materials.clay(.white, rough: 0.8, grain: .stone)
+        plates.diffuse.contents = Self.plates
+        plates.diffuse.maxAnisotropy = 8
+        deck.materials = [plates]
         let deckNode = SCNNode(geometry: deck)
         deckNode.simdEulerAngles = V3(-.pi / 2, 0, 0)
         deckNode.castsShadow = false
         scene.rootNode.add(deckNode, at: V3(0, 0.006, 0))
+        // Every settler has a lane between two strips of light.
         for i in 0..<4 {
-            let r = SCNBox(width: 16.9, height: 0.03, length: 1.45, chamferRadius: 0.015)
-            r.materials = [Materials.clay(Paint.player(i).blended(withFraction: 0.45, of: Paint.ns(0xFFF3DC))!, rough: 0.95)]
-            scene.rootNode.add(SCNNode(geometry: r), at: V3(0, 0.012, Self.lane(i)))
+            let runner = SCNPlane(width: 16.9, height: 1.40)
+            let tint = Materials.glow(Paint.player(i)); tint.transparency = 0.10; tint.writesToDepthBuffer = false
+            runner.materials = [tint]
+            let carpet = SCNNode(geometry: runner); carpet.simdEulerAngles = V3(-.pi / 2, 0, 0); carpet.castsShadow = false
+            scene.rootNode.add(carpet, at: V3(0, 0.014, Self.lane(i)))
+            for s in [Float(1), -1] {
+                let strip = SCNBox(width: 16.9, height: 0.02, length: 0.025, chamferRadius: 0.008)
+                let light = Materials.clay(Paint.player(i), rough: 0.4, glow: Paint.player(i)); light.emission.intensity = 0.6
+                strip.materials = [light]
+                let n = SCNNode(geometry: strip); n.castsShadow = false
+                scene.rootNode.add(n, at: V3(0, 0.020, Self.lane(i) + 0.72 * s))
+            }
         }
         for l in lines { scene.rootNode.addChildNode(l) }
         for _ in lines { let holder = SCNNode(); scene.rootNode.addChildNode(holder); lineLabels.append(holder) }
 
         func beam(_ node: SCNNode, _ color: UInt32) {
-            let b = SCNBox(width: 0.16, height: 0.10, length: 7.7, chamferRadius: 0.05)
-            b.materials = [Materials.glow(Paint.ns(color), 1.15)]
+            let b = SCNBox(width: 0.07, height: 0.07, length: 7.7, chamferRadius: 0.035)
+            b.materials = [Materials.glow(Paint.ns(color), 1.5)]
             let bar = SCNNode(geometry: b); bar.castsShadow = false
             node.add(bar, at: V3(0, 0.07, 0))
+            // Light that spills over the deck on both sides.
+            let spill = SCNPlane(width: 1.5, height: 7.7), m = Materials.glow(.white); m.writesToDepthBuffer = false
+            m.diffuse.contents = Canvas.image(128, 4) { c, size in Canvas.gradient(c, [(0, Paint.ns(color, 0)), (0.3, Paint.ns(color, 0.14)), (0.5, Paint.ns(color, 0.62)), (0.7, Paint.ns(color, 0.14)), (1, Paint.ns(color, 0))], from: .zero, to: CGPoint(x: size.width, y: 0)) }
+            m.blendMode = .alpha
+            spill.materials = [m]
+            let pool = SCNNode(geometry: spill); pool.simdEulerAngles = V3(-.pi / 2, 0, 0); pool.castsShadow = false
+            node.add(pool, at: V3(0, 0.03, 0))
             scene.rootNode.addChildNode(node)
         }
-        beam(bid, 0x16B89A); beam(ask, 0xFF7A2E)
+        beam(bid, 0x1FA396); beam(ask, 0xE8702E)
         scene.rootNode.addChildNode(bidTag); scene.rootNode.addChildNode(askTag)
 
         // The Depot: PIP weighs what you bring, Sheldon sells what is left.
-        func booth(_ key: String, _ roof: UInt32, _ trim: UInt32) -> SCNNode {
-            Workshop.node("booth-\(key)", cell: 0.04) { c in
+        func booth(_ key: String, _ roof: UInt32) -> SCNNode {
+            Workshop.node("booth-\(key)", cell: 0.036, finish: "enamel", material: Materials.enamel) { c in
                 c.blend = 0.03
-                c.box(V3(0, 0.45, 0.35), V3(1.25, 0.45, 0.22), round: 0.08, Paint.hex(0xFFE9C4))
-                c.box(V3(0, 0.97, 0.45), V3(1.38, 0.03, 0.34), round: 0.05, Paint.hex(0xC98A56))
-                for s in [Float(1), -1] { c.limb(V3(1.28 * s, 0, 0.35), V3(1.28 * s, 2.7, 0.35), 0.07, 0.07, Paint.hex(0xA8704A)); c.limb(V3(1.28 * s, 0, -1.0), V3(1.28 * s, 3.0, -1.0), 0.07, 0.07, Paint.hex(0xA8704A)) }
-                for i in 0..<11 {
-                    let x = Float(i) / 10 * 2.9 - 1.45, color = i % 2 == 0 ? Paint.hex(roof) : Paint.hex(trim)
-                    c.limb(V3(x, 3.02, -1.1), V3(x, 2.68, 0.72), 0.155, 0.155, color, blend: 0.01)
-                    c.ball(V3(x, 2.56, 0.78), 0.155, color, blend: 0.02)
+                // Counter with a bright belt.
+                c.box(V3(0, 0.44, 0.35), V3(1.18, 0.42, 0.20), round: 0.14, Paint.shell); c.paintBox(V3(0, 0.56, 0.35), V3(3, 0.085, 3), Paint.hex(roof), soft: 0.008)
+                c.box(V3(0, 0.08, 0.35), V3(1.12, 0.07, 0.18), round: 0.05, Paint.dark); c.box(V3(0, 0.96, 0.42), V3(1.38, 0.028, 0.34), round: 0.05, Paint.steel)
+                for s in [Float(1), -1] {
+                    // Raked pylons under a butterfly roof.
+                    c.limb(V3(1.12 * s, 0, -0.75), V3(1.42 * s, 2.80, -0.95), 0.075, 0.055, Paint.dark); c.limb(V3(1.24 * s, 0.9, 0.42), V3(1.46 * s, 2.80, 0.35), 0.050, 0.045, Paint.dark)
+                    c.box(V3(0.80 * s, 2.80, -0.15), V3(0.86, 0.030, 1.02), round: 0.055, Paint.hex(roof), turn: V3(0.07, 0, 0.17 * s), blend: 0.02); c.box(V3(0.80 * s, 2.715, -0.15), V3(0.80, 0.015, 0.96), round: 0.03, Paint.shell, turn: V3(0.07, 0, 0.17 * s), blend: 0.005)
+                    c.ball(V3(1.66 * s, 2.885, 0.84), 0.085, Paint.hex(0xFFE3A0), blend: 0.01)
                 }
             }
         }
-        let shelf = { (parent: SCNNode) in
-            for (i, r) in Resource.allCases.enumerated() { let g = Props.goods(r); g.simdScale = V3(repeating: 0.8); parent.add(g, at: V3(Float(i) * 0.62 - 0.95, 1.22, 0.52)) }
-        }
-        buyHouse.addChildNode(booth("buys", 0x2BB7C4, 0xFFFFFF))
-        sellHouse.addChildNode(booth("sells", 0xF0503C, 0xFFF3DC))
-        shelf(sellHouse)
+        buyHouse.addChildNode(booth("buys", 0x2A8C96))
+        sellHouse.addChildNode(booth("sells", 0xC4512E))
+        sellHouse.addChildNode(shelf)
+        sellHouse.add(stockSign, at: V3(0, 0.36, 1.0))
+        for _ in 0..<4 { let t = SCNNode(); scene.rootNode.addChildNode(t); wares.append(t) }
         scene.rootNode.add(buyHouse, at: V3(-Self.half - 0.1, 0, -5.4))
         scene.rootNode.add(sellHouse, at: V3(Self.half + 0.1, 0, -5.4))
         sheldon.root.simdScale = V3(repeating: 0.98)
@@ -156,44 +183,64 @@ final class Exchange {
             if abs(p.x) < 10 && abs(p.y) < 4.9 { continue }
             woods.add(Props.tuftMesh(i % 4), at: V3(p.x, rise(p.x, p.y), p.y), heading: a, scale: 1)
         }
-        scene.rootNode.addChildNode(SCNNode(geometry: woods.geometry(Materials.clay(.white, rough: 0.85))))
-        for i in 0..<5 {
-            let c = Props.cloud(i); c.castsShadow = false; c.simdScale = V3(repeating: 1.3)
-            scene.rootNode.add(c, at: V3(Float(i) * 11 - 22, 8 + Float(i % 2) * 2.4, -32 - Float(i % 3) * 5))
-        }
+        scene.rootNode.addChildNode(SCNNode(geometry: woods.geometry(Materials.clay(.white, rough: 0.85, grain: .stone))))
         for s in [Float(1), -1] {
-            scene.rootNode.add(Workshop.node("mast", cell: 0.05) { c in c.limb(V3(0, -0.3, 0), V3(0, 4.9, 0), 0.10, 0.07, Paint.hex(0xFFF3DC)); c.ball(V3(0, 5.0, 0), 0.17, Paint.hex(0xFFCB45)) }, at: V3(9.9 * s, 0, -4.5))
+            scene.rootNode.add(Workshop.node("mast", cell: 0.04, finish: "enamel", material: Materials.enamel) { c in
+                c.limb(V3(0, -0.3, 0), V3(0, 4.8, 0), 0.13, 0.06, Paint.shell); c.drum(V3(0, 0.15, 0), radius: 0.24, top: 0.16, height: 0.4, round: 0.04, Paint.dark)
+                c.paintBox(V3(0, 1.3, 0), V3(0.3, 0.06, 0.3), Paint.signal, soft: 0.006)
+                c.drum(V3(0, 4.82, 0), radius: 0.20, height: 0.05, round: 0.02, Paint.dark); c.ball(V3(0, 5.0, 0), 0.14, Paint.hex(0xFFE3A0), blend: 0.005)
+            }, at: V3(9.9 * s, 0, -4.5))
         }
         scene.rootNode.addChildNode(Props.bunting(from: V3(-9.9, 4.85, -4.5), to: V3(0, 4.5, -4.8)))
         scene.rootNode.addChildNode(Props.bunting(from: V3(0, 4.5, -4.8), to: V3(9.9, 4.85, -4.5)))
 
         scene.rootNode.add(prize, at: V3(Self.half + 1.4, 0, 0))
         for i in 0..<4 {
-            let p = Workshop.node("podium", cell: 0.05, finish: "player\(i)", material: { Materials.clay(Paint.player(i), rough: 0.6) }) { c in
-                c.drum(V3(0, -1.6, 0), radius: 1.0, height: 3.2, round: 0.08)
-                c.ring(V3(0, -0.12, 0), 1.06, 0.07, V3(1, 1, 1)); c.paintBox(V3(0, -0.02, 0), V3(1.2, 0.08, 1.2), Paint.hex(0xFFF3DC), soft: 0.01)
+            // A plinth of cut stone with a steel cap and one line of light.
+            let p = Workshop.node("plinth", cell: 0.045, finish: "stone", material: { Materials.clay(.white, rough: 0.85, grain: .stone) }) { c in
+                c.blend = 0.01
+                c.box(V3(0, -1.80, 0), V3(0.84, 1.58, 0.78), round: 0.05, Paint.hex(0xABA59A)); c.box(V3(0, -0.135, 0), V3(0.78, 0.04, 0.72), round: 0.01, Paint.dark, blend: 0.004)
+                for s in [Float(1), -1] { c.carveBox(V3(0.60 * s, -1.9, 0.80), V3(0.010, 1.45, 0.03), round: 0.005, Paint.hex(0x6E695F), blend: 0.004) }
             }
+            p.addChildNode(Workshop.node("plinth-cap", cell: 0.035, finish: "metal", material: { Materials.clay(.white, rough: 0.35, metal: 0.6, grain: .metal) }) { c in
+                c.box(V3(0, -0.05, 0), V3(0.88, 0.050, 0.82), round: 0.035, Paint.hex(0xB9BCBB))
+            })
+            let band = SCNBox(width: 1.80, height: 0.055, length: 1.68, chamferRadius: 0.01)
+            let light = Materials.clay(Paint.player(i), rough: 0.4, glow: Paint.player(i)); light.emission.intensity = 1.6
+            band.materials = [light]
+            let line = SCNNode(geometry: band); line.castsShadow = false
+            p.add(line, at: V3(0, -0.36, 0))
             p.isHidden = true
             scene.rootNode.addChildNode(p)
             podiums.append(p)
         }
     }
 
-    private static let planks = Canvas.image(1900, 820) { c, size in
+    /// How high the table mountains behind the market rise.
+    private static func mesa(_ x: Float, _ z: Float) -> Float {
+        let away = max(-z - 19, abs(x) - 18)
+        guard away > 0 else { return 0 }
+        let lump = Noise.fbm(V3(x * 0.085 + 4, 7, z * 0.085), 3) + 0.10
+        guard lump > 0 else { return 0 }
+        let top = 2.6 + 2.2 * Noise.value(V3(x * 0.05, 2, z * 0.05)) + min(3, away * 0.16)
+        let h = top * smooth(min(1, lump * 5.5)) * smooth(away / 5), step = top * 0.28, q = h / step, f = q.rounded(.down)
+        return (f + mix(q - f, smooth((q - f - 0.2) / 0.6), 0.85)) * step
+    }
+
+    private static let plates = Canvas.image(1900, 820) { c, size in
         var rng = RNG(seed: 8)
-        let h: CGFloat = 820 / 9
-        for row in 0..<9 {
-            var x: CGFloat = -CGFloat(rng.next(int: 300))
-            while x < size.width {
-                let w = CGFloat(340 + rng.next(int: 260))
-                let tone = Paint.ns([0xF0C48E, 0xE9BA83, 0xF5CE9C, 0xE4B07A][rng.next(int: 4)])
-                let r = CGRect(x: x, y: CGFloat(row) * h, width: w, height: h)
-                c.setFillColor(Paint.ns(0xA36F45).cgColor); c.fill(r)
-                c.setFillColor(tone.cgColor); c.addPath(CGPath(roundedRect: r.insetBy(dx: 2, dy: 2), cornerWidth: 9, cornerHeight: 9, transform: nil)); c.fillPath()
-                c.setStrokeColor(Paint.ns(0xB98355, 0.35).cgColor); c.setLineWidth(2)
-                for k in 1..<5 { let y = r.minY + h * CGFloat(k) / 5; c.move(to: CGPoint(x: r.minX + 18, y: y)); c.addQuadCurve(to: CGPoint(x: r.maxX - 18, y: y), control: CGPoint(x: r.midX, y: y + CGFloat(rng.next(int: 18)) - 9)); c.strokePath() }
-                x += w
-            }
+        c.setFillColor(Paint.ns(0x5F5B54).cgColor); c.fill(CGRect(origin: .zero, size: size))
+        let w: CGFloat = 1900 / 10, h: CGFloat = 820 / 5
+        for j in 0..<5 { for i in 0..<10 {
+            let r = CGRect(x: CGFloat(i) * w, y: CGFloat(j) * h, width: w, height: h).insetBy(dx: 2, dy: 2)
+            c.setFillColor(Paint.ns([0xA9A399, 0xA29C92, 0xB0AAA0, 0x9C968C][rng.next(int: 4)]).cgColor); c.fill(r)
+            c.setFillColor(Paint.ns(0x79746B).cgColor)
+            for p in [CGPoint(x: r.minX + 12, y: r.minY + 12), CGPoint(x: r.maxX - 12, y: r.minY + 12), CGPoint(x: r.minX + 12, y: r.maxY - 12), CGPoint(x: r.maxX - 12, y: r.maxY - 12)] { c.fillEllipse(in: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)) }
+        } }
+        for _ in 0..<700 {
+            let s = CGFloat(2 + rng.next(int: 9))
+            c.setFillColor(Paint.ns(rng.next(int: 2) == 0 ? 0x5C574E : 0xCFC8BB, 0.16).cgColor)
+            c.fillEllipse(in: CGRect(x: CGFloat(rng.next(int: 1900)), y: CGFloat(rng.next(int: 820)), width: s, height: s * 0.7))
         }
     }
 
@@ -203,7 +250,7 @@ final class Exchange {
         settlers.forEach { $0.root.removeFromParentNode() }
         settlers = state.players.map { p in
             let c = Aliens.make(p.race, playerID: p.id)
-            c.root.simdScale = V3(repeating: p.race == .stiltling ? 0.72 : 0.86)
+            c.root.simdScale = V3(repeating: p.race == .stiltling ? 0.70 : 0.86)
             scene.rootNode.add(c.root, at: V3(0, 0.03, Self.lane(p.id)))
             return c
         }
@@ -236,7 +283,7 @@ final class Exchange {
                 let at = x(price, f)
                 l.simdPosition = V3(at, 0.035, 0)
                 lineLabels[i].simdPosition = V3(at, 0.25, 4.45)
-                set(lineLabels[i], "$\(Int(price))", size: 0.60, ink: 0x2B2140, plate: 0xFFF8E6)
+                set(lineLabels[i], "$\(Int(price))", size: 0.60, ink: 0x1E2A33, plate: 0xF6EEDC)
             }
             price += step
         }
@@ -245,19 +292,19 @@ final class Exchange {
         bid.isHidden = buyer == nil; ask.isHidden = seller == nil; bidTag.isHidden = buyer == nil; askTag.isHidden = seller == nil
         if let buyer {
             bid.simdPosition = V3(x(f.price[buyer], f) - 0.09, 0, 0)
-            bidTag.simdPosition = bid.simdPosition + V3(-0.55, 0.42, -4.15)
-            set(bidTag, "BID $\(Int(f.price[buyer]))", size: 0.62, ink: 0xFFFFFF, plate: 0x0E9C82)
+            bidTag.simdPosition = bid.simdPosition + V3(-0.2, 0.25, 5.35)
+            set(bidTag, "BID $\(Int(f.price[buyer]))", size: 0.62, ink: 0xFFFFFF, plate: 0x1A6F69)
         }
         if let seller {
             ask.simdPosition = V3(x(f.price[seller], f) + 0.09, 0, 0)
-            askTag.simdPosition = ask.simdPosition + V3(0.55, 1.22, -4.15)
-            set(askTag, "ASK $\(Int(f.price[seller]))", size: 0.62, ink: 0xFFFFFF, plate: 0xE85D12)
+            askTag.simdPosition = ask.simdPosition + V3(0.2, 0.25, 5.35)
+            set(askTag, "ASK $\(Int(f.price[seller]))", size: 0.62, ink: 0xFFFFFF, plate: 0xB34A22)
         }
         buyHouse.isHidden = f.resource == nil
         sellHouse.isHidden = false
         sellHouse.childNodes.forEach { $0.isHidden = f.resource == nil && $0 !== sheldon.root }
-        set(buySign, f.depotBuys.map { "DEPOT PAYS $\($0)" } ?? "", size: 0.66, ink: 0xFFFFFF, plate: 0x128C9A)
-        set(sellSign, f.resource == nil ? "" : (f.depotSells.map { "DEPOT SELLS $\($0)" } ?? "SOLD OUT"), size: 0.66, ink: 0xFFFFFF, plate: f.depotSells == nil ? 0x8A7F9C : 0xD93B2B)
+        set(buySign, f.depotBuys.map { "DEPOT PAYS $\($0)" } ?? "", size: 0.66, ink: 0xFFFFFF, plate: 0x255E6E)
+        set(sellSign, f.resource == nil ? "" : (f.depotSells.map { "DEPOT SELLS $\($0)" } ?? "SOLD OUT"), size: 0.66, ink: 0xFFFFFF, plate: f.depotSells == nil ? 0x66737B : 0x9E3D22)
 
         for pid in settlers.indices {
             let c = settlers[pid], role = f.roles[pid]
@@ -292,8 +339,42 @@ final class Exchange {
         }
         if f.tradeCount == 0 && f.lastTrade == nil { lastSerial = 0 }
         showPrize(f, state)
+        label(state, f)
+        if let r = f.resource { fillShelf(r, f.depotSells == nil ? 0 : state.depotStock[r] ?? 0) }
         eye = V3(0, 10.2, 19.2); target = V3(0, 1.0, 0.1)
         if f.stage == .declare { eye = V3(0, 7.2, 16.4); target = V3(0, 1.1, -0.3) }
+    }
+
+    private static let shelfRoom = 30
+    private func fillShelf(_ r: Resource, _ count: Int) {
+        guard shown?.0 != r || shown?.1 != count else { return }
+        shown = (r, count)
+        set(stockSign, count == 0 ? "SOLD OUT" : "\(count) IN STOCK", size: 0.50, ink: count == 0 ? 0xFFFFFF : 0x1E2A33, plate: count == 0 ? 0x66737B : 0xF6EEDC)
+        let wanted = min(count, Self.shelfRoom)
+        if shelf.name != r.rawValue { shelf.childNodes.forEach { $0.removeFromParentNode() }; shelf.name = r.rawValue }
+        while shelf.childNodes.count > wanted { shelf.childNodes.last!.removeFromParentNode() }
+        while shelf.childNodes.count < wanted {
+            // Ten in a row, three rows deep, the back ones a step up.
+            let i = shelf.childNodes.count, row = i / 10
+            let g = Props.goods(r); g.simdScale = V3(repeating: 0.50); g.castsShadow = false
+            shelf.add(g, at: V3(Float(i % 10) * 0.255 - 1.15, 1.10 + Float(row) * 0.16, 0.66 - Float(row) * 0.20))
+        }
+    }
+
+    private func label(_ state: GameState, _ f: TradingFloor) {
+        for (pid, holder) in wares.enumerated() where settlers.indices.contains(pid) {
+            var text = ""
+            if let r = f.resource, f.stage != .closed {
+                let have = state.players[pid].amount(r), need = f.need[pid]
+                switch f.roles[pid] {
+                case .sell: text = have > need ? "sells \(have - need)" : have > 0 ? "keeps \(have)" : "all sold"
+                case .buy: text = need > have ? "needs \(need - have)" : "has enough"
+                case .out: text = ""
+                }
+            }
+            set(holder, text, size: 0.42, ink: 0xFFFFFF, plate: Paint.players[pid % 4])
+            holder.simdPosition = settlers[pid].root.simdPosition + V3(0, settlers[pid].height * settlers[pid].root.simdScale.y + 0.32, 0)
+        }
     }
 
     private func throwGoods(_ t: TradingFloor.Trade, _ r: Resource, _ f: TradingFloor) {
@@ -310,7 +391,7 @@ final class Exchange {
         // Beside the window when the Depot is trading, so its sign stays readable.
         let mid = t.seller == nil ? a + V3(-2.6, 0.4, 0.8) : t.buyer == nil ? b + V3(2.6, 0.4, 0.8) : (a + b) / 2 + V3(0, 2.1, 0)
         let text = t.streak >= 3 ? "$\(t.price)  x\(t.streak)" : "$\(t.price)"
-        let tag = Props.label(text, size: 0.75 + min(0.5, Float(t.streak) * 0.05), ink: 0x2B2140, plate: t.streak >= 3 ? 0xFFD23F : 0xFFFFFF)
+        let tag = Props.label(text, size: 0.75 + min(0.5, Float(t.streak) * 0.05), ink: 0x1E2A33, plate: t.streak >= 3 ? 0xE9B44C : 0xF6EEDC)
         scene.rootNode.add(tag, at: mid)
         notes.append((tag, mid, 0, 0.9))
         if notes.count > 4 { notes.removeFirst().node.removeFromParentNode() }
@@ -329,20 +410,23 @@ final class Exchange {
     /// The lot under the hammer, as a scale model on a pedestal.
     static func sample(_ t: Terrain) -> SCNNode {
         let n = SCNNode()
-        n.addChildNode(Workshop.node("pedestal", cell: 0.04) { c in
-            c.drum(V3(0, 0.45, 0), radius: 0.75, top: 0.55, height: 0.9, round: 0.06, Paint.hex(0xFFF3DC)); c.ring(V3(0, 0.92, 0), 0.62, 0.07, Paint.hex(0xFFC145))
+        n.addChildNode(Workshop.node("pedestal", cell: 0.04, finish: "enamel", material: Materials.enamel) { c in
+            c.drum(V3(0, 0.45, 0), radius: 0.72, top: 0.48, height: 0.9, round: 0.05, Paint.dark); c.drum(V3(0, 0.90, 0), radius: 0.66, height: 0.08, round: 0.03, Paint.shell); c.ring(V3(0, 0.92, 0), 0.70, 0.035, Paint.signal)
         })
         let model = SCNNode()
-        model.addChildNode(Workshop.node("sample-\(t.rawValue)", cell: 0.03) { c in
+        model.addChildNode(Workshop.node("sample-\(t.rawValue)", cell: 0.028) { c in
             c.blend = 0.05
-            c.box(V3(0, -0.14, 0), V3(0.88, 0.08, 0.88), round: 0.08, Paint.hex(0x9A5F3C))
-            c.box(V3(0, 0, 0), V3(0.88, 0.05, 0.88), round: 0.08, Paint.hex(0x86D255))
+            c.box(V3(0, -0.20, 0), V3(0.86, 0.14, 0.86), round: 0.05, Paint.hex(0xA65338)); c.paintBox(V3(0, -0.16, 0), V3(2, 0.045, 2), Paint.hex(0xDDA273), soft: 0.006); c.paintBox(V3(0, -0.28, 0), V3(2, 0.030, 2), Paint.hex(0xCB7F50), soft: 0.006)
+            c.box(V3(0, 0, 0), V3(0.86, 0.05, 0.86), round: 0.05, Paint.hex(0xE2C383), blend: 0.005)
             switch t {
-            case .plains: for i in 0..<5 { let a = Float(i) * 1.26; c.egg(V3(sin(a) * 0.5, 0.06, cos(a) * 0.5), V3(0.3, 0.09, 0.25), Paint.hex(i % 2 == 0 ? 0x9BE063 : 0x74C94F)) }
+            case .plains: for i in 0..<5 { let a = Float(i) * 1.26; c.egg(V3(sin(a) * 0.5, 0.06, cos(a) * 0.5), V3(0.3, 0.08, 0.25), Paint.hex(i % 2 == 0 ? 0x9FB283 : 0xEBD196)) }
             case .river:
-                c.tube([V3(-1.0, 0.11, -0.5), V3(-0.3, 0.11, 0.1), V3(0.3, 0.11, -0.15), V3(1.0, 0.11, 0.5)], 0.22, 0.26, Paint.hex(0x35BDEB), blend: 0.01)
+                for s in [Float(1), -1] { c.egg(V3(0.45 * s, 0.05, -0.45 * s), V3(0.4, 0.07, 0.4), Paint.hex(0x9FB283)) }
+                c.tube([V3(-0.92, 0.075, -0.5), V3(-0.3, 0.075, 0.1), V3(0.3, 0.075, -0.15), V3(0.92, 0.075, 0.5)], 0.20, 0.23, Paint.hex(0x2F9AA3), blend: 0.01)
             case .mountain:
-                for (p, r, h) in [(V3(-0.3, 0, -0.2), Float(0.5), Float(0.85)), (V3(0.35, 0, 0.1), 0.42, 0.62), (V3(-0.05, 0, 0.45), 0.3, 0.35)] { c.limb(p, p + V3(0, h, 0), r, 0.08, Paint.hex(0xC59ACF)); c.paint(p + V3(0, h + 0.05, 0), V3(repeating: 0.24), Paint.hex(0xFFF6F6), soft: 0.03) }
+                for (p, r, steps) in [(V3(-0.28, 0, -0.22), Float(0.50), 4), (V3(0.42, 0, 0.12), 0.34, 3), (V3(-0.05, 0, 0.52), 0.26, 2)] {
+                    for k in 0..<steps { c.drum(p + V3(0, 0.12 + Float(k) * 0.20, 0), radius: r * (1 - Float(k) * 0.16), top: r * (0.95 - Float(k) * 0.16), height: 0.19, round: 0.03, Paint.hex([0xB5613C, 0xDDA273, 0x9E4C33, 0xE3B983][k]), blend: 0.012) }
+                }
             }
         })
         if t != .mountain { let tree = Props.tree(t == .river ? 1 : 0); tree.simdScale = V3(repeating: 0.34); model.add(tree, at: V3(0.45, 0.1, -0.45)) }
@@ -353,21 +437,25 @@ final class Exchange {
 
     // MARK: Podium
 
-    /// Everybody on a pedestal as high as their score, winner in the middle.
+    /// Everybody on a pedestal as high as their score, winner on the left.
     func showPodium(_ entries: [ScoreEntry], finale: Bool = false) {
         isPodium = true
+        wares.forEach { set($0, "", size: 0.4, ink: 0, plate: 0) }
         prize.isHidden = true; prizeID = nil
         for n in [bid, ask, bidTag, askTag] { n.isHidden = true }
         for (l, t) in zip(lines, lineLabels) { l.isHidden = true; t.isHidden = true }
         buyHouse.isHidden = true; sellHouse.isHidden = true
-        let order: [Float] = [-1.25, 1.25, -3.75, 3.75]
+        // First place on the left and highest, then down the stairs: everybody
+        // stands above their own card.
+        let step: Float = finale ? 3.95 : 3.32
         let best = Float(max(1, entries.first?.score ?? 1))
         for (rank, e) in entries.enumerated() {
-            let h = 0.45 + 2.0 * pow(Float(max(0, e.score)) / best, 2.2)
+            let h = 0.40 + 1.65 * pow(Float(max(0, e.score)) / best, 2.2) + 0.16 * Float(entries.count - 1 - rank)
+            let x = (Float(rank) - Float(entries.count - 1) / 2) * step
             let p = podiums[e.playerID]
             p.isHidden = false
-            goals[e.playerID] = V3(order[rank], h, -0.6 + Float(rank) * 0.15)
-            p.simdPosition = V3(order[rank], 0, -0.6 + Float(rank) * 0.15)
+            goals[e.playerID] = V3(x, h, -0.5)
+            p.simdPosition = V3(x, 0, -0.5)
         }
         podiumTime = 0
         winner = entries.first?.playerID
@@ -385,13 +473,15 @@ final class Exchange {
         confetti.forEach { $0.node.removeFromParentNode() }; confetti = []
     }
 
-    func party(_ count: Int = 140) {
-        let colors: [UInt32] = [0xFF5A4F, 0xFFB800, 0x2F8FFF, 0x55D06A, 0x9B5CFF, 0xFF8FC0, 0xFFFFFF]
+    /// Gold leaf on the wind, caught by the sun.
+    func party(_ count: Int = 46) {
         for i in 0..<count {
-            let g = SCNPlane(width: 0.16, height: 0.22); g.materials = [Materials.glow(Paint.ns(colors[i % colors.count]))]; g.materials[0].isDoubleSided = true
+            let g = SCNPlane(width: 0.05, height: 0.075)
+            let m = Materials.clay(Paint.ns(i % 4 == 0 ? 0xF1E7D2 : 0xD9A441), rough: 0.25, metal: 0.8, glow: Paint.ns(0xD9A441)); m.emission.intensity = 0.25; m.isDoubleSided = true
+            g.materials = [m]
             let n = SCNNode(geometry: g); n.castsShadow = false
-            scene.rootNode.add(n, at: V3(Float.random(in: -7...7), Float.random(in: 5...12), Float.random(in: -3...3)))
-            confetti.append((n, V3(Float.random(in: -0.5...0.5), Float.random(in: -2.0 ... -1.1), 0), V3(Float.random(in: -5...5), Float.random(in: -5...5), Float.random(in: -5...5))))
+            scene.rootNode.add(n, at: V3(Float.random(in: -8...8), Float.random(in: 3...11), Float.random(in: -3...3)))
+            confetti.append((n, V3(Float.random(in: 0.2...0.7), Float.random(in: -0.75 ... -0.35), 0), V3(Float.random(in: -3...3), Float.random(in: -2...2), Float.random(in: -3...3))))
         }
     }
 
@@ -425,14 +515,16 @@ final class Exchange {
             let t = min(1, flying[i].age / flying[i].life)
             let node = flying[i].node
             node.simdPosition = mix(flying[i].from, flying[i].to, smooth(t)) + V3(0, sin(t * .pi) * flying[i].height, 0)
-            node.simdEulerAngles = V3(t * 5, t * 7, 0)
+            node.simdEulerAngles = V3(0.25, smooth(t) * .pi, 0)
+            node.opacity = CGFloat(smooth(t / 0.12) * (1 - smooth((t - 0.9) / 0.1)))
             if t >= 1 { node.removeFromParentNode(); flying.remove(at: i) }
         }
         for i in notes.indices.reversed() {
             notes[i].age += dt
             let t = notes[i].age / notes[i].life
-            notes[i].node.simdPosition = notes[i].p + V3(0, t * 0.8, 0)
-            notes[i].node.simdScale = V3(repeating: max(0.01, t < 0.15 ? 0.6 + t * 3.4 : (t > 0.8 ? (1 - t) * 5 : 1)))
+            notes[i].node.simdPosition = notes[i].p + V3(0, (1 - (1 - t) * (1 - t)) * 0.7, 0)
+            notes[i].node.simdScale = V3(repeating: 0.88 + 0.12 * smooth(t / 0.15))
+            notes[i].node.opacity = CGFloat(smooth(t / 0.10) * (1 - smooth((t - 0.72) / 0.28)))
             if t >= 1 { notes[i].node.removeFromParentNode(); notes.remove(at: i) }
         }
         for i in confetti.indices {
@@ -440,10 +532,14 @@ final class Exchange {
             c.node.simdPosition += (c.v + V3(sin(clock * 2 + Float(i)) * 0.5, 0, 0)) * dt
             c.node.simdEulerAngles += c.spin * dt
             if c.node.simdPosition.y < 0.05 { c.node.simdPosition.y = 10 }
+            if c.node.simdPosition.x > 9 { c.node.simdPosition.x -= 18 }
         }
-        eyeNow = follow(eyeNow, eye, 3, dt); targetNow = follow(targetNow, target, 3, dt)
+        crane.move(eye: eye, target: target, glide: 2.6, dt)
         aim()
     }
-    private func aim() { camera.simdPosition = eyeNow; camera.gaze(targetNow) }
-    func cut() { eyeNow = eye; targetNow = target; aim() }
+    private func aim() {
+        crane.place(camera, clock: clock)
+        Light.lens(camera, focus: isPodium ? simd_distance(crane.eye, crane.target) : nil, stop: 0.22)
+    }
+    func cut() { crane.cut(eye: eye, target: target); aim() }
 }

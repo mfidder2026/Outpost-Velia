@@ -10,7 +10,9 @@ import GameCore
 //   OutpostVelia --smoke                          open the window, measure, quit
 //   OutpostVelia --show EVENT                    open the window on a harvest with that event
 //   OutpostVelia --rehearse DIR [players] [mode]  a robot plays a whole game; pictures go to DIR
+//                [--seed S] [--fps 120] [--blind]    ... at another frame rate, or without pictures
 //   OutpostVelia --disasters DIR [mode] [event]   every disaster, photographed as it unfolds
+//   OutpostVelia --films DIR [film]               the films between the rounds
 //   OutpostVelia --shots DIR [sheet]              renders of the models and scenes
 
 let arguments = CommandLine.arguments
@@ -52,10 +54,27 @@ if let directory = value(after: "--disasters") {
     exit(EXIT_SUCCESS)
 }
 
+if let directory = value(after: "--films") {
+    MainActor.assumeIsolated {
+        _ = NSApplication.shared
+        try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        Rehearsal(Game(seed: 1), humans: 0, directory: directory).films(only: value(after: "--films", 2))
+    }
+    exit(EXIT_SUCCESS)
+}
+
 if let directory = value(after: "--rehearse") {
     MainActor.assumeIsolated {
         _ = NSApplication.shared
         try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        if arguments.contains("--continue") {
+            // Plays on from a saved game, and saves: only ever from a copy, in a home of its own.
+            guard ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] != nil else { print("--continue needs CFFIXED_USER_HOME with a copy of the saved game"); exit(EXIT_FAILURE) }
+            let robot = Rehearsal(Game(), humans: 1, directory: directory)
+            robot.resuming()
+            robot.report()
+            exit(EXIT_SUCCESS)
+        }
         let people = min(4, max(1, value(after: "--rehearse", 2).flatMap(Int.init) ?? 1))
         let mode = value(after: "--rehearse", 3).flatMap(GameMode.init(rawValue:)) ?? .beginner
         let seed = value(after: "--seed").flatMap(UInt64.init) ?? 42
@@ -63,16 +82,21 @@ if let directory = value(after: "--rehearse") {
         game.savesGames = false
         let robot = Rehearsal(game, humans: people, directory: directory)
         robot.photos = !arguments.contains("--blind")
+        if let fps = value(after: "--fps").flatMap(Float.init) { robot.frame = 1 / fps }
         if people == 1 && mode == .beginner && robot.photos { robot.opening() }
         else { game.rehearse(mode: mode, races: Array([Race.octari, .tincan, .petalin, .hummock].prefix(people)), seed: seed) }
+        game.savesGames = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] != nil // only in a home of its own
         let begin = Date()
         let finished = robot.play()
-        robot.run(5); robot.photo("11-finale")
+        robot.farewell()
+        robot.run(2); robot.photo("11-finale")
+        if game.state?.ending?.collapsed != true { robot.signScores() }
         if let s = game.state {
             print("\(finished ? "finished" : "STOPPED") after \(s.round) rounds in \(Int(Date().timeIntervalSince(begin)))s; colony \(s.players.reduce(0) { $0 + $1.score }); \(s.ending?.title ?? "no ending")")
             for p in s.players { print("  \(p.name) \(p.isAI ? "" : "(robot) ")$\(p.money) score \(p.score)") }
         }
-        print("\(Int(robot.time / 60)) minutes of play"); print("walked into things for \(String(format: "%.1f", robot.stuckTotal)) s; \(robot.trouble.isEmpty ? "no trouble" : robot.trouble.joined(separator: ", "))")
+        robot.report()
+        print("\(Int(robot.time / 60)) minutes of play, \(robot.surveys) surveys of free land"); print("walked into things for \(String(format: "%.1f", robot.stuckTotal)) s; \(robot.trouble.isEmpty ? "no trouble" : robot.trouble.joined(separator: ", "))")
     }
     exit(EXIT_SUCCESS)
 }

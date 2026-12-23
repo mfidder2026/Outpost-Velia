@@ -317,10 +317,14 @@ public struct GameState: Codable, Sendable {
         let listed = plots.filter { $0.forSale && $0.owner != nil }.map(\.id)
         for id in listed { plots[id].forSale = false }
         landQueue = listed
-        if mode.hasLandAuctions {
+        var free = rng.shuffled(plots.filter { $0.owner == nil }.map(\.id))
+        // Everybody wants the crater, so that is the first to go.
+        if let crater = free.firstIndex(where: { plots[$0].crater == true }) { free.insert(free.remove(at: crater), at: 0) }
+        if mode.auctionsEveryRound {
             // One public lot every round, sometimes two.
-            let free = rng.shuffled(plots.filter { $0.owner == nil }.map(\.id))
             landQueue += free.prefix(rng.chance(40) ? 2 : 1)
+        } else if round > 1, rng.chance(65) {
+            landQueue += free.prefix(1)
         }
         guard !landQueue.isEmpty else {
             startBuildPhase()
@@ -383,7 +387,7 @@ public struct GameState: Codable, Sendable {
         guard phase == .build, var b = build, var turn = b.turn else { return }
         turn.timeRemaining -= dt
 
-        // Grummle appearance / disappearance.
+        // The Umber (the "grummle" in the code) comes and goes.
         b.grummleTimer -= dt
         if b.grummleTimer <= 0 {
             if b.grummlePlot == nil, !players[turn.playerID].grummleCaught,
@@ -408,8 +412,7 @@ public struct GameState: Codable, Sendable {
 
     @discardableResult
     public mutating func buyHauler(playerID: Int, type: Resource) -> Bool {
-        guard phase == .build, var b = build, var turn = b.turn, turn.playerID == playerID,
-              type != .lumite || mode.hasLumite else { return false }
+        guard phase == .build, var b = build, var turn = b.turn, turn.playerID == playerID else { return false }
         // Already leading a hauler? Then only the equipment is swapped.
         if var hauler = turn.pendingHauler {
             let cost = players[playerID].race.equipmentCost(type)
@@ -472,6 +475,19 @@ public struct GameState: Codable, Sendable {
         return true
     }
 
+    /// Let go of the hauler you are leading on land that is not yours, and it
+    /// runs for the hills. The money is gone too.
+    @discardableResult
+    public mutating func loseHauler(playerID: Int) -> Bool {
+        guard phase == .build, var b = build, var turn = b.turn,
+              turn.playerID == playerID, turn.pendingHauler != nil else { return false }
+        turn.pendingHauler = nil
+        b.turn = turn
+        build = b
+        appendLog("\(players[playerID].name) lets go in the wrong place: the hauler runs off.")
+        return true
+    }
+
     /// Pick an installed hauler back up (to move, refit or sell it).
     @discardableResult
     public mutating func pickupHauler(playerID: Int, plotID: Int) -> Bool {
@@ -487,10 +503,23 @@ public struct GameState: Codable, Sendable {
         return true
     }
 
+    /// Is there anything left to find out about this plot? River beds never
+    /// hold Lumite.
+    public func isUnexplored(_ plotID: Int) -> Bool {
+        !plots[plotID].surveyed && plots[plotID].terrain != .river
+    }
+
+    /// Any plot may be surveyed, whoever owns it, as long as there is time.
+    public func canSurvey(playerID: Int, plotID: Int) -> Bool {
+        guard phase == .build, let turn = build?.turn, turn.playerID == playerID else { return false }
+        return isUnexplored(plotID) && turn.timeRemaining > Rules.surveySeconds
+    }
+
+    /// Takes a ground sample. The whole colony hears the result.
     @discardableResult
     public mutating func survey(playerID: Int, plotID: Int) -> Bool {
-        guard mode.hasLumite, phase == .build, build?.turn?.playerID == playerID,
-              plots[plotID].owner == playerID, !plots[plotID].surveyed else { return false }
+        guard canSurvey(playerID: playerID, plotID: plotID) else { return false }
+        build!.turn!.timeRemaining -= Rules.surveySeconds
         players[playerID].surveyedPlots.insert(plotID)
         plots[plotID].surveyed = true
         appendLog("Survey report for plot \(plotID): lumite quality \(plots[plotID].lumiteQuality)/3.")
@@ -538,7 +567,7 @@ public struct GameState: Codable, Sendable {
         b.grummlePlot = nil
         b.grummleTimer = 99
         build = b
-        appendLog("\(players[playerID].name) catches the Grummle! Bounty: $\(bounty).")
+        appendLog("\(players[playerID].name) catches the Umber. Bounty: $\(bounty).")
         settleContracts()
         return true
     }
@@ -547,7 +576,7 @@ public struct GameState: Codable, Sendable {
     public mutating func endBuildTurn() {
         guard var b = build, let turn = b.turn else { return }
         if turn.pendingHauler != nil {
-            appendLog("\(players[turn.playerID].name)'s hauler wandered off!")
+            appendLog("\(players[turn.playerID].name)'s hauler wandered off.")
         }
         b.turn = nil
         b.turnIndex += 1
@@ -588,8 +617,9 @@ public struct GameState: Codable, Sendable {
     public mutating func startMarketPhase() {
         guard phase == .harvest else { return }
         // The export ship names a new Lumite price every round.
-        depotBase[.lumite] = 50 + rng.next(int: 11) * 10
-        marketQueue = mode.hasLumite ? [.ferrite, .lumite, .grain, .voltite] : [.ferrite, .grain, .voltite]
+        let offers = Array(stride(from: mode.lumitePrices.lowerBound, through: mode.lumitePrices.upperBound, by: 10))
+        depotBase[.lumite] = offers[rng.next(int: offers.count)]
+        marketQueue = [.ferrite, .lumite, .grain, .voltite]
         phase = .market
         beginNextMarket()
     }
@@ -694,6 +724,14 @@ public struct GameState: Codable, Sendable {
     }
 
     public static func load(from url: URL) throws -> GameState {
-        try JSONDecoder().decode(GameState.self, from: Data(contentsOf: url))
+        var state = try JSONDecoder().decode(GameState.self, from: Data(contentsOf: url))
+        // Once only the Lumite rush had anything in the ground. Games saved
+        // back then get their lodes now; craters keep what the meteor left.
+        if !state.plots.contains(where: { (1...2).contains($0.lumiteQuality) }) {
+            let known = state.plots
+            MapGen.assignLumiteClusters(to: &state.plots, lodes: state.mode.lodes, rng: &state.rng)
+            for plot in known where plot.surveyed { state.plots[plot.id].lumiteQuality = plot.lumiteQuality }
+        }
+        return state
     }
 }

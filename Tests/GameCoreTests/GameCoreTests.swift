@@ -36,15 +36,77 @@ final class GameCoreTests: XCTestCase {
                        MapGen.generate(mode: .tournament, rng: &b))
     }
 
-    func testLumiteClustersExistInTournamentOnly() {
-        var rng = RNG(seed: 3)
-        let standard = MapGen.generate(mode: .standard, rng: &rng)
-        XCTAssertTrue(standard.allSatisfy { $0.lumiteQuality == 0 })
-        var rng2 = RNG(seed: 3)
-        let tournament = MapGen.generate(mode: .tournament, rng: &rng2)
-        XCTAssertEqual(tournament.filter { $0.lumiteQuality == 3 }.count, 3)
-        // River plots are never minable deposits.
-        XCTAssertTrue(tournament.filter { $0.terrain == .river }.allSatisfy { $0.lumiteQuality == 0 })
+    func testEveryGameHasLumiteInTheGround() {
+        for mode in GameMode.allCases {
+            for seed in UInt64(1)...40 {
+                var rng = RNG(seed: seed)
+                let plots = MapGen.generate(mode: mode, rng: &rng)
+                XCTAssertEqual(plots.filter { $0.lumiteQuality == 3 }.count, mode.lodes)
+                XCTAssertTrue(plots.contains { (1...2).contains($0.lumiteQuality) }, "a lode has a fringe")
+                XCTAssertTrue(plots.contains { $0.terrain != .river && $0.lumiteQuality == 0 }, "and some ground is empty")
+                // River plots are never minable deposits.
+                XCTAssertTrue(plots.filter { $0.terrain == .river }.allSatisfy { $0.lumiteQuality == 0 })
+                XCTAssertTrue(plots.allSatisfy { !$0.surveyed })
+            }
+        }
+    }
+
+    // MARK: - Surveying
+
+    /// A human settler with the clock running.
+    private func buildTurn(mode: GameMode = .beginner) -> GameState {
+        var state = GameState(mode: mode, humanRaces: [.octari], aiDifficulty: .normal, seed: 9)
+        for _ in 0..<40_000 where !(state.phase == .build && state.build?.turn?.playerID == 0) { GameSimulator.step(&state, 0.1) }
+        XCTAssertEqual(state.build?.turn?.playerID, 0)
+        return state
+    }
+
+    func testAnyPlotCanBeSurveyedInEveryGame() throws {
+        for mode in GameMode.allCases {
+            var state = buildTurn(mode: mode)
+            for i in state.plots.indices { state.plots[i].surveyed = false } // the others were here first
+            let dry = state.plots.filter { $0.terrain != .river && !$0.surveyed }
+            let free = try XCTUnwrap(dry.first { $0.owner == nil })
+            let rival = try XCTUnwrap(dry.first { $0.owner != nil && $0.owner != 0 })
+            for plot in [free, rival] {
+                let before = state.build!.turn!.timeRemaining
+                XCTAssertTrue(state.survey(playerID: 0, plotID: plot.id))
+                XCTAssertTrue(state.plots[plot.id].surveyed)
+                XCTAssertEqual(state.plots[plot.id].owner, plot.owner, "a sample is not a claim")
+                XCTAssertEqual(state.build!.turn!.timeRemaining, before - Rules.surveySeconds, accuracy: 0.001)
+                XCTAssertFalse(state.survey(playerID: 0, plotID: plot.id), "once is enough")
+            }
+        }
+    }
+
+    func testSurveyNeedsTimeAndDryLand() throws {
+        var state = buildTurn()
+        let river = try XCTUnwrap(state.plots.first { $0.terrain == .river })
+        XCTAssertFalse(state.survey(playerID: 0, plotID: river.id))
+        let dry = try XCTUnwrap(state.plots.first { $0.terrain != .river && !$0.surveyed })
+        XCTAssertFalse(state.survey(playerID: 1, plotID: dry.id), "not your turn")
+        state.build!.turn!.timeRemaining = Rules.surveySeconds - 0.5
+        XCTAssertFalse(state.survey(playerID: 0, plotID: dry.id))
+        XCTAssertFalse(state.plots[dry.id].surveyed)
+        XCTAssertNotNil(state.build?.turn, "a refused survey costs nothing")
+    }
+
+    /// Games saved before every map had Lumite get theirs when they are opened.
+    func testOldSavesGetLumite() throws {
+        var old = buildTurn()
+        for i in old.plots.indices { old.plots[i].lumiteQuality = 0; old.plots[i].surveyed = false }
+        let crater = try XCTUnwrap(old.plots.last { $0.terrain != .river }).id
+        old.plots[crater].lumiteQuality = 3; old.plots[crater].surveyed = true
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("velia-old-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try old.save(to: url)
+        let opened = try GameState.load(from: url)
+        XCTAssertTrue(opened.plots.contains { $0.lumiteQuality == 3 && $0.id != crater })
+        XCTAssertEqual(opened.plots[crater].lumiteQuality, 3)
+        XCTAssertEqual(opened.plots.filter(\.surveyed).map(\.id), [crater])
+        // Opening it again changes nothing any more.
+        try opened.save(to: url)
+        XCTAssertEqual(try GameState.load(from: url).plots, opened.plots)
     }
 
     // MARK: - Rules
@@ -181,17 +243,49 @@ final class GameCoreTests: XCTestCase {
         throw XCTSkip("no game with \(event)")
     }
 
-    func testRaidersTakeTheHarvestToo() throws {
-        let (before, after) = try harvest(with: .raiderShip)
-        let report = try XCTUnwrap(after.lastHarvest)
-        XCTAssertGreaterThan(report.perPlayer.reduce(0) { $0 + ($1.produced[.ferrite] ?? 0) }, 0)
-        for h in report.perPlayer {
-            XCTAssertEqual(after.players[h.playerID].amount(.ferrite), 0)
-            let had = before.players[h.playerID].amount(.ferrite) + (h.produced[.ferrite] ?? 0) - (h.spoiled[.ferrite] ?? 0)
-            XCTAssertEqual(h.stolen?[.ferrite] ?? 0, had)
-            XCTAssertNil(h.stolen?[.grain])
+    func testRaidersEmptyTheShopsAndPricesRise() throws {
+        for mode in [GameMode.standard, .tournament] {
+            let (before, after) = try harvest(with: .raiderShip, mode: mode)
+            let report = try XCTUnwrap(after.lastHarvest)
+            for r in [Resource.grain, .voltite, .ferrite] {
+                XCTAssertEqual(after.depotStock[r], 0)
+                XCTAssertFalse(after.depotCanSell(r))
+                XCTAssertGreaterThan(after.depotPrice(r), before.depotPrice(r))
+                XCTAssertEqual(report.shelves?[r], -(before.depotStock[r] ?? 0))
+            }
+            for h in report.perPlayer {
+                XCTAssertNil(h.stolen?[.grain]); XCTAssertNil(h.stolen?[.ferrite])
+                if mode == .tournament { XCTAssertEqual(after.players[h.playerID].amount(.lumite), 0) } else { XCTAssertNil(h.stolen) }
+            }
         }
-        XCTAssertEqual(after.depotStock[.ferrite], 0)
+    }
+
+    func testConvoyFillsTheShops() throws {
+        let (before, after) = try harvest(with: .tradeConvoy)
+        for r in [Resource.grain, .voltite, .ferrite] {
+            XCTAssertGreaterThan(after.depotStock[r]!, before.depotStock[r]!)
+            XCTAssertLessThanOrEqual(after.depotPrice(r), max(before.depotPrice(r), r.depotSellPrice * 7 / 10))
+        }
+    }
+
+    func testMeteorLeavesTheRichestGround() throws {
+        let (_, after) = try harvest(with: .meteorImpact)
+        let plot = after.plots[try XCTUnwrap(after.lastHarvest?.struckPlot)]
+        XCTAssertEqual(plot.crater, true); XCTAssertTrue(plot.surveyed); XCTAssertNotEqual(plot.terrain, .river)
+        for r in [Resource.ferrite, .lumite] {
+            var s = GameState(mode: .standard, humanRaces: [], aiDifficulty: .normal, seed: 5)
+            s.plots[plot.id] = plot
+            s.plots[plot.id].owner = 0; s.plots[plot.id].hauler = Hauler(type: r)
+            let made = RulesEngine.resolveHarvest(state: &s).yields.first { $0.plotID == plot.id }?.amount ?? 0
+            XCTAssertGreaterThanOrEqual(made, 5, "\(r) in a crater")
+        }
+    }
+
+    func testStrayGoesToSomebodyWithRoom() throws {
+        let (before, after) = try harvest(with: .strays)
+        let plot = try XCTUnwrap(after.lastHarvest?.struckPlot)
+        XCTAssertNil(before.plots[plot].hauler); XCTAssertNotNil(after.plots[plot].hauler)
+        XCTAssertEqual(after.plots[plot].hauler?.investment, 0, "free means it adds nothing to the score")
     }
 
     func testReportKnowsWhatAnEventCost() throws {
@@ -200,7 +294,7 @@ final class GameCoreTests: XCTestCase {
             for y in report.yields where !y.stalled {
                 let normal = try XCTUnwrap(y.normal)
                 switch (event, y.resource) {
-                case (.tremors, .ferrite), (.causticShowers, .voltite): XCTAssertEqual(y.amount, normal / 2)
+                case (.tremors, .ferrite), (.tremors, .lumite), (.causticShowers, .voltite): XCTAssertEqual(y.amount, normal / 2)
                 case (.solarFlare, .voltite), (.causticShowers, .grain): XCTAssertEqual(y.amount, min(Rules.maxYield, normal + 1))
                 default: XCTAssertEqual(y.amount, normal)
                 }
@@ -216,7 +310,7 @@ final class GameCoreTests: XCTestCase {
             XCTAssertNil(after.plots[plot].hauler)
             XCTAssertFalse(report.yields.contains { $0.plotID == plot })
             let line = try XCTUnwrap(EventTable.outcome(report, state: after))
-            XCTAssertTrue(line.contains(before.players[before.plots[plot].owner!].name), line)
+            if let owner = before.plots[plot].owner { XCTAssertTrue(line.contains(before.players[owner].name), line) }
         }
     }
 
@@ -235,7 +329,7 @@ final class GameCoreTests: XCTestCase {
         try after.save(to: url)
         var root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         var report = try XCTUnwrap(root["lastHarvest"] as? [String: Any])
-        for key in ["lostHauler", "victim"] { report[key] = nil }
+        for key in ["lostHauler", "victim", "shelves"] { report[key] = nil }
         report["yields"] = (report["yields"] as? [[String: Any]])?.map { $0.filter { $0.key != "normal" } }
         report["perPlayer"] = (report["perPlayer"] as? [[String: Any]])?.map { $0.filter { $0.key != "stolen" } }
         root["lastHarvest"] = report
@@ -322,6 +416,35 @@ final class GameCoreTests: XCTestCase {
         XCTAssertEqual(state.depotStock[.ferrite], 4)
     }
 
+    /// The picture rate must not decide whether the computer settlers trade.
+    func testComputersTradeWithTheDepotAtAnyFrameRate() {
+        for rate in [10.0, 30, 60, 120, 240] {
+            var selling = marketState(.ferrite, stock: [0, 0, 5], roles: [.out, .out, .sell])
+            var buying = marketState(.grain, stock: [0], roles: [.out, .out, .buy], depot: 2)
+            for _ in 0..<Int(40 * rate) {
+                if selling.floor?.stage == .trading { selling.tickFloor(1 / rate) }
+                if buying.floor?.stage == .trading { buying.tickFloor(1 / rate) }
+            }
+            XCTAssertLessThan(selling.players[2].amount(.ferrite), 5, "sells at \(rate) ticks a second")
+            XCTAssertGreaterThan(buying.players[2].amount(.grain), 0, "buys at \(rate) ticks a second")
+            XCTAssertEqual(buying.players[2].amount(.grain) + buying.depotStock[.grain]!, 2, "nothing appears from nowhere")
+        }
+    }
+
+    func testShortGameAuctionsLandInSomeRounds() {
+        var auctions = 0
+        for seed in 1...40 {
+            for round in 1...2 {
+                var state = GameState(mode: .beginner, humanRaces: [.octari], aiDifficulty: .normal, seed: UInt64(seed))
+                state.round = round
+                state.startLandAuctions()
+                if round == 1 { XCTAssertEqual(state.phase, .build, "no auction in the first round") }
+                else if state.phase == .landAuction { auctions += 1 }
+            }
+        }
+        XCTAssertGreaterThan(auctions, 15); XCTAssertLessThan(auctions, 38)
+    }
+
     func testPricesClimbWhenTheDepotIsEmpty() {
         var state = marketState(.grain, stock: [0, 9], roles: [.buy, .sell])
         let ceiling = state.floor!.high
@@ -351,6 +474,18 @@ final class GameCoreTests: XCTestCase {
         XCTAssertGreaterThan(state.floor!.tradeCount, 0)
         XCTAssertEqual(state.floor!.lastTrade?.seller, 1)
         XCTAssertEqual(state.players[2].amount(.ferrite), 8)
+    }
+
+    /// Standing on the line without selling must not keep goods from the others.
+    func testSellerWhoStopsSellingBlocksNobody() {
+        var state = marketState(.grain, stock: [3, 0, 9], roles: [.sell, .buy, .out], depot: 5)
+        XCTAssertEqual(state.floor!.need[0], 3)
+        walk(&state, [0: -1], seconds: 1.8)
+        XCTAssertTrue(state.floor!.guarding[0] || state.floor!.price[0] < state.floor!.high)
+        walk(&state, [1: 1], seconds: 6)
+        XCTAssertGreaterThan(state.players[1].amount(.grain), 0, "walks past them to the Depot")
+        XCTAssertEqual(state.players[0].amount(.grain), 3, "and they keep their supper")
+        XCTAssertNil(state.floor?.lastTrade?.seller)
     }
 
     func testDeclaringMustMakeSense() {
@@ -403,6 +538,41 @@ final class GameCoreTests: XCTestCase {
         XCTAssertLessThanOrEqual(state.floor!.price[0], 130)
     }
 
+    /// Wait until the last second, then bid: the others still get to answer.
+    func testLastSecondBidCanBeAnswered() {
+        var state = landState()
+        walk(&state, [1: 1], seconds: 1)
+        while state.floor!.timer > 1.8 { state.tickFloor(0.05) }
+        walk(&state, [0: 1], seconds: 1.4)
+        XCTAssertEqual(state.floor?.stage, .trading)
+        XCTAssertEqual(state.floor?.bestBuyer(), 0)
+        XCTAssertGreaterThan(state.floor!.timer, 2.9)
+        XCTAssertGreaterThan(state.floor?.overtime ?? 0, 0)
+        walk(&state, [1: 1], seconds: 1.5)
+        walk(&state, [:], seconds: 60)
+        XCTAssertEqual(state.floor?.winner, 1)
+    }
+
+    /// Sniping with a small raise used to win every plot.
+    func testComputersFightForLandUntilTheEnd() {
+        for level in AIDifficulty.allCases {
+            var cheap = 0, answered = 0
+            for seed in UInt64(1)...30 {
+                var state = GameState(mode: .standard, humanRaces: [.octari], aiDifficulty: level, seed: seed)
+                state.phase = .landAuction; state.round = 5
+                for pid in 0..<4 { state.players[pid].money = 1500 }
+                state.openLandFloor(10)
+                while state.floor!.timer > 2 { state.tickFloor(0.05) }
+                let bid = state.floor!.bestBuyer().map { state.floor!.price[$0] } ?? 0
+                // Jump just over the leader, and stay there.
+                state.floor!.price[0] = bid + 3
+                for _ in 0..<2000 where state.floor?.stage == .trading { state.tickFloor(0.05) }
+                if state.floor!.winner != 0 { answered += 1 } else { cheap += 1 }
+            }
+            XCTAssertGreaterThan(answered, 20, "\(level): \(cheap) plots went to the sniper")
+        }
+    }
+
     func testUnsoldPlotMovesOnToTheNextOne() {
         var state = landState()
         state.landQueue = [11]
@@ -421,6 +591,37 @@ final class GameCoreTests: XCTestCase {
         state.build = BuildState(turnOrder: [0])
         state.build!.turn = BuildTurn(playerID: 0, timeRemaining: 60, timeTotal: 60, grainFactor: 1)
         return state
+    }
+
+    func testHaulerLetGoOnOtherLandIsGone() {
+        var state = buildState()
+        XCTAssertFalse(state.loseHauler(playerID: 0), "nothing to lose yet")
+        let money = state.players[0].money
+        XCTAssertTrue(state.buyHauler(playerID: 0, type: .grain))
+        XCTAssertFalse(state.installHauler(playerID: 0, plotID: 11))
+        XCTAssertTrue(state.loseHauler(playerID: 0))
+        XCTAssertNil(state.build?.turn?.pendingHauler)
+        XCTAssertLessThan(state.players[0].money, money)
+        XCTAssertTrue(state.buyHauler(playerID: 0, type: .grain), "a new one has to be bought")
+    }
+
+    // MARK: - High scores
+
+    func testHighScoresKeepTheBestPerGame() throws {
+        var list = HighScores()
+        for i in 1...10 { list.add(HighScore(name: "P\(i)", race: .octari, score: i * 100, mode: .beginner, place: 1)) }
+        let long = HighScore(name: "Long", race: .tincan, score: 5, mode: .standard, place: 4)
+        XCTAssertTrue(list.add(long))
+        XCTAssertFalse(list.add(HighScore(name: "Low", race: .octari, score: 50, mode: .beginner, place: 1)))
+        XCTAssertEqual(list.top(.beginner).map(\.score), Array(stride(from: 1000, through: 300, by: -100)))
+        list.rename(long.id, to: "  Ada, the Countess of Lovelace ")
+        XCTAssertEqual(list.top(.standard).first?.name, "Ada, the Count")
+        list.rename(long.id, to: "   ")
+        XCTAssertEqual(list.top(.standard).first?.name, "Ada, the Count")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("velia-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try list.save(to: url)
+        XCTAssertEqual(HighScores.load(from: url), list)
     }
 
     func testResellingAHaulerNeverRaisesTheScore() {

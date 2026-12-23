@@ -20,9 +20,11 @@ final class World {
     let camera = Light.camera(fov: 36)
     private(set) var settlers: [Creature] = []
     private(set) var spots: [Spot] = []
-    private var obstacles: [(SIMD2<Float>, Float)] = []
+    /// What nobody walks through, and how wide it is. The town's own change as it grows.
+    private var obstacles: [(SIMD2<Float>, Float)] = [], townObstacles: [(SIMD2<Float>, Float)] = []
     private(set) var plotViews: [PlotView] = []
     private(set) lazy var harvest = HarvestShow(self)
+    private(set) lazy var theatre = Theatre(self)
     /// How hard the houses are wobbling, 0...1.
     var quake: Float = 0
     private let frame = SCNNode()
@@ -34,7 +36,6 @@ final class World {
     /// Shops and the square; hidden in the story of the old days.
     private let haven = SCNNode()
     private var townLevel = -1
-    private var clouds: [SCNNode] = []
     private var tags: [Resource: SCNNode] = [:]
     private var effects: [(node: SCNNode, age: Float, life: Float, step: (SCNNode, Float) -> Void)] = []
     private var mood: Story.Mood?
@@ -44,7 +45,7 @@ final class World {
 
     // Camera: eased toward `eye` looking at `target`.
     var eye = V3(0, 33, 26), target = V3(0, -1, 1)
-    private var eyeNow = V3(0, 33, 26), targetNow = V3(0, -1, 1)
+    private var crane = Crane(eye: V3(0, 33, 26), target: V3(0, -1, 1))
     var glide: Float = 2.4
     private var shake: Float = 0
 
@@ -52,7 +53,7 @@ final class World {
 
     init(state: GameState?) {
         scene.rootNode.addChildNode(camera)
-        let ground = SCNNode(geometry: Terrain3D.mesh.geometry(Terrain3D.groundMaterial()))
+        let ground = SCNNode(geometry: Terrain3D.mesh.swayingGeometry(Terrain3D.groundMaterial(layered: true)))
         scene.rootNode.addChildNode(ground)
         scene.rootNode.addChildNode(Terrain3D.water())
         scene.rootNode.addChildNode(town)
@@ -61,14 +62,6 @@ final class World {
         haven.addChildNode(Terrain3D.gridLines())
         plantEverything()
         buildHaven()
-        for i in 0..<9 {
-            let cloud = Props.cloud(i)
-            cloud.simdPosition = V3(Float(i) * 14 - 58, 4.5 + Float(i % 4) * 1.8, -30 - Float(i % 3) * 9)
-            cloud.simdScale = V3(repeating: 1.4 + Float(i % 3) * 0.5)
-            cloud.castsShadow = false
-            scene.rootNode.addChildNode(cloud)
-            clouds.append(cloud)
-        }
         ship.simdPosition = Terrain3D.ground(SIMD2(-4, -19)) + V3(0, -0.05, 0)
         ship.simdScale = V3(repeating: 1.15)
         scene.rootNode.addChildNode(ship)
@@ -76,7 +69,7 @@ final class World {
         grummle.root.isHidden = true
         scene.rootNode.addChildNode(grummle.root)
         pip.root.simdScale = V3(repeating: 0.8)
-        pip.root.simdPosition = Terrain3D.ground(SIMD2(-3.1, 4.0)) + V3(0, 0.3, 0)
+        pip.root.simdPosition = Terrain3D.ground(Self.pipSpot) + V3(0, 0.3, 0)
         scene.rootNode.addChildNode(pip.root)
         buildFrame()
         for id in 0..<44 { plotViews.append(PlotView(id: id, in: scene.rootNode)) }
@@ -88,7 +81,7 @@ final class World {
         guard new != mood else { return }
         mood = new
         let look = switch new { case .dawn: Light.dawn; case .day: Light.day; case .golden: Light.golden; case .dusk: Light.dusk; case .aurora: Light.aurora }
-        Light.install(look, in: scene, reach: 30, fog: 48...125)
+        Light.install(look, in: scene, reach: 30, fog: 66...150, seenBy: camera)
     }
 
     private func plantEverything() {
@@ -123,7 +116,7 @@ final class World {
         // A few lone trees on the map, always in the corner of a plot.
         for (i, p) in [SIMD2<Float>(-12.1, -5.6), SIMD2(-7.7, 12.2), SIMD2(2.8, -12.2), SIMD2(7.3, 2.6), SIMD2(17.3, -12.6), SIMD2(-17.4, 2.3), SIMD2(2.4, 12.7), SIMD2(-2.7, -7.8), SIMD2(17.6, -2.6), SIMD2(-12.6, 7.4), SIMD2(7.6, -7.9)].enumerated() {
             let centre = SIMD2((p.x / 5).rounded(.down) * 5 + 2.5, (p.y / 5).rounded(.down) * 5 + 2.5)
-            woods.add(trees[i % 5], at: Terrain3D.ground(centre + SIMD2(1.9, -1.9)), heading: Float(i), scale: 0.55, stiff: 0.28)
+            woods.add(trees[i % 5], at: Terrain3D.ground(centre + SIMD2(1.9, p.y > 10 ? 1.9 : -1.9)), heading: Float(i), scale: 0.55, stiff: 0.28)
         }
         let wind = """
         #pragma body
@@ -134,7 +127,7 @@ final class World {
         _geometry.position.z += gust * 0.025 * w;
         """
         for plants in [meadow, woods] {
-            let m = Materials.clay(.white, rough: 0.85)
+            let m = Materials.clay(.white, rough: 0.85, grain: .stone)
             m.shaderModifiers?[.geometry] = wind
             scene.rootNode.addChildNode(SCNNode(geometry: plants.swayingGeometry(m)))
         }
@@ -145,7 +138,8 @@ final class World {
         node.simdEulerAngles = V3(0, facing, 0)
         node.simdScale = V3(repeating: scale)
         (parent ?? scene.rootNode).addChildNode(node)
-        if block > 0 { obstacles.append((p, block)) }
+        guard block > 0 else { return }
+        if parent === town { townObstacles.append((p, block)) } else { obstacles.append((p, block)) }
     }
 
     private func buildHaven() {
@@ -155,49 +149,152 @@ final class World {
             place(Props.house(Props.House(rawValue: r.rawValue)!), p, facing: turn, scale: 0.92, block: 0.86, in: haven)
             spots.append(.init(kind: .outfitter(r), position: p, door: p + SIMD2(sin(turn), cos(turn)) * 1.45))
             let tag = SCNNode()
-            tag.simdPosition = Terrain3D.ground(p) + V3(0, 3.35, 0)
+            tag.simdPosition = Terrain3D.ground(p) + V3(sin(turn) * 1.0, 1.85, cos(turn) * 1.0)
             haven.addChildNode(tag)
             tags[r] = tag
         }
         let saloon = SIMD2<Float>(-3.9, 1.35)
         place(Props.house(.saloon), saloon, facing: 0.75, scale: 1.02, block: 1.1, in: haven)
         spots.append(.init(kind: .saloon, position: saloon, door: saloon + SIMD2(sin(0.75), cos(0.75)) * 1.6))
+        obstacles.append((Self.pipSpot, 0.26))
+        // Haulers are handed over at the gate; nobody walks through the fence.
         let corral = SIMD2<Float>(3.95, 1.6)
-        place(Props.corral(), corral, scale: 1, in: haven)
-        spots.append(.init(kind: .corral, position: corral, door: corral))
+        place(Props.corral(), corral, scale: 1, block: Props.fence + 0.08, in: haven)
+        spots.append(.init(kind: .corral, position: corral, door: corral - SIMD2(Props.fence + 0.5, 0)))
         for (i, p) in [SIMD2<Float>(3.5, 1.1), SIMD2(4.5, 1.9)].enumerated() {
             let spare = Workshop.coarse(1.6) { Critters.hauler(nil, seed: i + 3) }
             place(spare.root, p, facing: Float(i) * 2 - 0.6, scale: 0.55, in: haven)
             idlers.append(spare)
         }
     }
+    private static let pipSpot = SIMD2<Float>(-2.55, 3.75)
     private var idlers: [Creature] = []
+    /// Everything alive in this scene.
+    var folk: [Creature] { settlers + [pip, grummle] + idlers + (led.map { [$0] } ?? []) + plotViews.compactMap(\.hauler) + bolters.map(\.who) + theatre.actors }
     /// Where each settler last staked a claim.
     var lastClaim: [Int: Int] = [:]
     private var hintNodes: [Int: (String, SCNNode)] = [:]
     private var rocks: SCNNode?
 
-    /// Before the settlers came there was nothing but PIP and his rocks.
+    /// Before the settlers came there was nothing but PIP and the rocks it had catalogued.
     func town(hidden: Bool) {
         town.isHidden = hidden; haven.isHidden = hidden
         for v in plotViews { v.hide(hidden) }
     }
 
+    func signs(hidden: Bool) { plotViews.forEach { $0.sign(hidden: hidden) } }
+
     func lonelyPip(_ alone: Bool) {
         rocks?.removeFromParentNode(); rocks = nil
         pip.mood = alone ? .sad : .idle
-        pip.root.simdPosition = Terrain3D.ground(alone ? SIMD2(0.4, 2.9) : SIMD2(-3.1, 4.0)) + V3(0, 0.3, 0)
+        pip.root.simdPosition = Terrain3D.ground(alone ? SIMD2(0.4, 2.9) : Self.pipSpot) + V3(0, 0.3, 0)
         guard alone else { return }
         let n = SCNNode()
-        for (i, (name, x, z)) in [("Steve", Float(-1.5), Float(2.1)), ("Barbara", 2.1, 2.2), ("Rocky IV", -2.9, 0.2), ("Doug", 3.9, 0.5), ("Aunt Pebble", 0.7, -0.6)].enumerated() {
+        for (i, (name, x, z)) in [("No. 1", Float(-1.5), Float(2.1)), ("No. 2", 2.1, 2.2), ("No. 14", -2.9, 0.2), ("No. 207", 3.9, 0.5), ("Margaret", 0.7, -0.6)].enumerated() {
             let rock = Props.tuft(2)
             rock.simdScale = V3(repeating: 1.6 + Float(i % 3) * 0.4); rock.simdEulerAngles = V3(0, Float(i) * 1.3, 0)
             n.add(rock, at: Terrain3D.ground(SIMD2(x, z)))
-            n.add(Props.label(name, size: 0.30, ink: 0x2B2140, plate: 0xFFF8E6), at: Terrain3D.ground(SIMD2(x, z)) + V3(0, 0.85, 0))
+            n.add(Props.label(name, size: 0.30, ink: 0x1E2A33, plate: 0xF6EEDC), at: Terrain3D.ground(SIMD2(x, z)) + V3(0, 0.85, 0))
         }
         scene.rootNode.addChildNode(n)
         rocks = n
     }
+
+    // MARK: Going home
+
+    private static let pad = SIMD2<Float>(-4, -19)
+    private var engines: SCNNode?
+
+    /// The ship on its pad and PIP at its post, as on any other day.
+    func land() {
+        engines?.removeFromParentNode(); engines = nil
+        camera.camera?.screenSpaceAmbientOcclusionIntensity = 1.1
+        ship.isHidden = false
+        ship.simdPosition = Terrain3D.ground(Self.pad)
+        ship.simdEulerAngles = .zero
+        pip.root.isHidden = false; pip.root.opacity = 1; pip.root.simdScale = V3(repeating: 0.8)
+        lonelyPip(false)
+    }
+
+    /// Everybody lines up behind the shops, highest score in front.
+    func lineUp(_ order: [Int]) {
+        land(); hints([:]); hidePrices(); lead(nil, by: 0); signs(hidden: true)
+        boarding = order
+        for (i, id) in order.enumerated() {
+            stand(id, at: Self.queue(i), heading: .pi)
+            settlers[id].root.isHidden = false; settlers[id].root.opacity = 1; settlers[id].mood = .idle
+        }
+    }
+    private var boarding: [Int] = []
+    private static func queue(_ i: Int) -> SIMD2<Float> { SIMD2(-3.1 + Float(i) * 0.95, -10.6 + Float(i) * 0.55) }
+    private static let firstStep: Float = 1.6, between: Float = 1.5, walk: Float = 3.4, climb: Float = 1.5
+    /// Seconds until the hatch closes behind the last of them.
+    func boardingTime(withPip: Bool) -> Float { Self.firstStep + Float(boarding.count - 1 + (withPip ? 1 : 0)) * Self.between + Self.walk + Self.climb + 0.6 }
+
+    /// Where everybody is, `t` seconds into the boarding.
+    func board(_ t: Float, withPip: Bool) {
+        let foot = Self.pad + SIMD2(0, 1.95), hatch = Terrain3D.ground(Self.pad) + V3(0, 1.80, 1.10)
+        func go(_ root: SCNNode, from a: SIMD2<Float>, start: Float, lift: Float) -> Float {
+            let k = (t - start) / Self.walk, up = (t - start - Self.walk) / Self.climb
+            if k <= 0 { return 0 }
+            if up <= 0 {
+                let q = a + (foot - a) * k
+                root.simdPosition = Terrain3D.ground(q) + V3(0, lift, 0)
+                turn(root, toward: atan2(foot.x - a.x, foot.y - a.y), 1 / 60)
+                return simd_distance(a, foot) / Self.walk / 4.4
+            }
+            let u = min(1, up), base = Terrain3D.ground(foot) + V3(0, lift, 0)
+            // Up the ladder first, then in through the hatch.
+            let high = smooth(min(1, u / 0.72)), deep = smooth(max(0, (u - 0.62) / 0.38))
+            root.simdPosition = V3(base.x, mix(base.y, hatch.y, high), mix(mix(base.z, hatch.z + 0.42, high), hatch.z - 0.5, deep))
+            root.simdEulerAngles = V3(0, .pi, 0)
+            root.opacity = CGFloat(1 - smooth((u - 0.78) / 0.2))
+            root.isHidden = u >= 1
+            return u < 1 ? 0.45 : 0
+        }
+        for (i, id) in boarding.enumerated() { settlers[id].speed = go(settlers[id].root, from: Self.queue(i), start: Self.firstStep + Float(i) * Self.between, lift: 0) }
+        if withPip { _ = go(pip.root, from: Self.pipSpot * SIMD2(0.6, -2.6), start: Self.firstStep + Float(boarding.count) * Self.between, lift: 0.3) }
+    }
+
+    /// Engines lit, then up: slowly at first.
+    func liftOff(_ t: Float) {
+        let ground = Terrain3D.ground(Self.pad), power = smooth(t / 1.4)
+        if engines == nil {
+            let n = SCNNode()
+            for i in 0..<3 {
+                let a = Float(i) / 3 * 2 * .pi + .pi / 3, p = V3(sin(a) * 0.42, 0.62, cos(a) * 0.42)
+                let flame = Vapour.jet(); flame.name = "flame"
+                n.add(flame, at: p)
+                n.add(Vapour.glow(0xFFC27A, core: true).scaled(0.9), at: p - V3(0, 0.15, 0))
+            }
+            let light = SCNLight(); light.type = .omni; light.color = Paint.ns(0xFFB066); light.attenuationEndDistance = 16; light.attenuationFalloffExponent = 2; light.name = "engine"
+            let lit = SCNNode(); lit.light = light; n.add(lit, at: V3(0, -0.6, 0))
+            ship.addChildNode(n); engines = n
+        }
+        engines?.childNodes.forEach { c in
+            if c.name == "flame" { c.simdScale = V3(0.75, (0.5 + 0.9 * power) * (1 + 0.08 * sin(clock * 37)), 0.75) }
+            c.opacity = CGFloat(power); c.light?.intensity = CGFloat(60 * power)
+        }
+        // Smoke sheets would throw hard corner shadows on the hull.
+        camera.camera?.screenSpaceAmbientOcclusionIntensity = 1.1 * CGFloat(1 - smooth(t / 0.5))
+        let climb = max(0, t - 1.6)
+        ship.simdPosition = ground + V3(sin(clock * 41) * 0.012 * power * (climb < 1 ? 1 : 0.3), 0.55 * climb * climb + 0.05 * climb * climb * climb, 0)
+        ship.simdEulerAngles = V3(0, climb * 0.05, sin(climb * 0.5) * 0.012)
+        if climb < 3.2, power > 0.2 {
+            rumble(0.35)
+            smoking += 1
+            if smoking % 5 == 0 {
+                let a = Float(smoking) * 2.399, out = V3(sin(a), 0, cos(a)), big = 0.9 + 0.5 * power
+                effect(Vapour.smoke(0xD9CDBB, smoking), at: ground, life: 3.0) { node, k in
+                    let e = 1 - (1 - k) * (1 - k)
+                    node.simdPosition = ground + V3(0, 0.35 + 0.9 * e, 0) + out * (0.8 + 4.6 * e)
+                    node.simdScale = V3(repeating: big * (0.5 + 1.9 * e))
+                    node.opacity = CGFloat(min(1, k * 8) * (1 - k) * 0.62)
+                }
+            }
+        }
+    }
+    private var smoking = 0
 
     /// Advice floating over plots: what would this hauler do here?
     func hints(_ wanted: [Int: (String, UInt32)]) {
@@ -209,33 +306,40 @@ final class World {
         }
     }
 
-    /// Haven grows with the colony.
+    /// Haven grows with the colony. The square itself stays clear: that is where
+    /// the settlers gather, and where every turn begins.
     func grow(to level: Int) {
         guard level != townLevel else { return }
-        let first = townLevel < 0
         townLevel = level
         town.childNodes.forEach { $0.removeFromParentNode() }
-        obstacles.removeAll { $0.1 == 0.95 || $0.1 == 0.72 }
-        func pop(_ node: SCNNode) { if !first { let s = node.simdScale; node.simdScale = s * 0.01; node.runAction(.scale(to: CGFloat(s.x), duration: 0.6)) } }
-        if level >= 1 { let f = Props.fountain(); place(f, SIMD2(0, 1.15), scale: 0.78, block: 0.72, in: town); pop(f) }
-        else { let t = Props.campfire(); place(t, SIMD2(0, 1.15), in: town) }
-        if level >= 2 { for (i, p) in [SIMD2<Float>(-1.9, 3.5), SIMD2(1.9, -1.0), SIMD2(-1.9, -1.0), SIMD2(3.0, 3.7)].enumerated() { let l = Props.lamp(); place(l, p, facing: Float(i), in: town); pop(l) } }
-        if level >= 3 { let h = Props.house(.survey); place(h, SIMD2(-1.6, 4.9), facing: .pi, scale: 0.8, block: 0.95, in: town); pop(h) }
-        if level >= 4 { let h = Props.house(.deed); place(h, SIMD2(1.6, 4.9), facing: .pi, scale: 0.8, block: 0.95, in: town); pop(h) }
+        townObstacles = []
+        let middle = SIMD2<Float>(0, 1.15)
         if level >= 1 {
-            for i in 0..<(level * 2 + 2) {
-                let a = Float(i) / Float(level * 2 + 2) * 2 * .pi
-                place(Props.planter(i), SIMD2(sin(a) * 2.0, 1.15 + cos(a) * 1.9), facing: a, in: town)
+            // Every step up adds plants to the ring round the fountain. One round shape: nothing to get caught behind.
+            place(Props.fountain(), middle, scale: 0.78, block: 1.24, in: town)
+            let n = level * 2 + 2
+            for i in 0..<n {
+                let a = (Float(i) + 0.5) / Float(n) * 2 * .pi
+                place(Props.planter(i), middle + SIMD2(sin(a), cos(a)) * 1.03, facing: a, scale: 0.86, in: town)
             }
+        } else {
+            place(Props.campfire(), middle, block: 0.5, in: town)
+            townObstacles += Props.benches.map { (middle + $0, 0.3) }
         }
-        if level >= 2 { town.addChildNode(Props.bunting(from: Terrain3D.ground(SIMD2(-4.9, -1.6)) + V3(0, 2.5, 0), to: Terrain3D.ground(SIMD2(4.9, -1.6)) + V3(0, 2.5, 0))) }
+        if level >= 2 {
+            // Lamps at the edge of the square, and a string of lights between two masts.
+            for p in [SIMD2<Float>(-4.8, 2.95), SIMD2(2.75, 3.9)] { place(Props.lamp(), p, block: 0.12, in: town) }
+            let masts = [SIMD2<Float>(-5.0, -1.5), SIMD2(5.0, -1.5)]
+            for p in masts { place(Props.mast(), p, block: 0.12, in: town) }
+            town.addChildNode(Props.bunting(from: Terrain3D.ground(masts[0]) + V3(0, Props.mastHeight, 0), to: Terrain3D.ground(masts[1]) + V3(0, Props.mastHeight, 0)))
+        }
+        // The offices take the front corners, out of the way of whoever looks at the square.
+        if level >= 3 { place(Props.house(.survey), SIMD2(-4.25, 4.35), facing: 1.9, scale: 0.78, block: 0.80, in: town) }
+        if level >= 4 { place(Props.house(.deed), SIMD2(4.15, 4.35), facing: -1.9, scale: 0.78, block: 0.80, in: town) }
     }
 
     private func buildFrame() {
-        let m = Materials.glow(Paint.ns(0xFFD21F), 1.1)
-        let arrow = SCNNode(geometry: { let c = SCNCone(topRadius: 0.75, bottomRadius: 0, height: 1.4); c.materials = [m]; return c }())
-        arrow.runAction(.repeatForever(.sequence([.moveBy(x: 0, y: 0.5, z: 0, duration: 0.25), .moveBy(x: 0, y: -0.5, z: 0, duration: 0.25)])))
-        frame.add(arrow, at: V3(0, 2.6, 0))
+        frame.add(Vapour.shaft(0xFFC868, top: 2.3, bottom: 2.0, height: 9, strength: 0.55), at: V3(0, 4.3, 0))
         frame.castsShadow = false
         frame.isHidden = true
         scene.rootNode.addChildNode(frame)
@@ -243,12 +347,24 @@ final class World {
 
     // MARK: Following the game
 
+    /// Back to bare land and four shops: nothing of the last game stays behind.
+    func vacate() {
+        settlers.forEach { $0.root.removeFromParentNode() }; settlers = []
+        lead(nil, by: 0); hints([:]); hidePrices()
+        bolters.forEach { $0.who.root.removeFromParentNode() }; bolters = []
+        frame.isHidden = true; grummle.root.isHidden = true
+        plotViews.forEach { $0.clear() }
+        town.childNodes.forEach { $0.removeFromParentNode() }
+        townObstacles = []; townLevel = -1
+    }
+
     func populate(_ state: GameState) {
-        settlers.forEach { $0.root.removeFromParentNode() }
+        vacate()
         settlers = state.players.map { p in
             let c = Aliens.make(p.race, playerID: p.id)
             c.root.simdScale = V3(repeating: Self.settlerScale)
             scene.rootNode.addChildNode(c.root)
+            c.onStep = { [weak self] p, force in self?.footfall(p, force) }
             return c
         }
         gather()
@@ -286,7 +402,7 @@ final class World {
         var p = place(of: id)
         let slow: Float = !sure && Terrain3D.isRough(p) ? 0.5 : 1
         p += d * 6.6 * pace * slow * dt
-        for (o, r) in obstacles {
+        for (o, r) in obstacles + townObstacles {
             let away = p - o, near = simd_length(away), keep = r + 0.18
             guard near < keep, near > 0.001 else { continue }
             // Push back out, and slide along the wall instead of stopping dead.
@@ -308,6 +424,7 @@ final class World {
     }
 
     /// The hauler that trots behind the settler whose turn it is.
+    private var steps = 0
     func lead(_ type: Resource?, by id: Int) {
         guard type != ledType || (type != nil && led == nil) else { return }
         ledType = type
@@ -320,16 +437,28 @@ final class World {
         let p = place(of: id)
         h.root.simdPosition = old?.simdPosition ?? Terrain3D.ground(p + SIMD2(0.2, -0.9))
         scene.rootNode.addChildNode(h.root)
+        h.onStep = { [weak self] p, force in self?.footfall(p, force * 0.7) }
         led = h
         puff(at: h.root.simdPosition)
     }
+
+    /// The hauler you were leading has had enough, and runs for the hills.
+    func bolt() {
+        guard let h = led else { return }
+        led = nil; ledType = nil
+        let p = SIMD2(h.root.simdPosition.x, h.root.simdPosition.z), out = simd_length(p) > 0.5 ? simd_normalize(p) : SIMD2(0, 1)
+        h.mood = .cheer
+        bolters.append((h, simd_normalize(out + SIMD2(-out.y, out.x) * 0.45), 0))
+        puff(at: h.root.simdPosition, count: 12, size: 0.4)
+        float("Free!", at: h.root.simdPosition + V3(0, 1.3, 0), size: 0.7)
+    }
+    private var bolters: [(who: Creature, way: SIMD2<Float>, age: Float)] = []
 
     func sync(_ state: GameState) {
         for plot in state.plots { plotViews[plot.id].show(plot, state: state) }
         grow(to: state.townLevel)
         frame.isHidden = state.landClaim == nil || state.landClaim!.claimed.count == state.players.count
         for v in plotViews { v.light(!frame.isHidden && v.id == state.landClaim!.currentPlotID) }
-        tags[.lumite]?.isHidden = !state.mode.hasLumite
         if let lc = state.landClaim {
             let c = plotViews[lc.currentPlotID].centre
             frame.simdPosition = V3(c.x, plotViews[lc.currentPlotID].top + 0.35, c.y)
@@ -355,7 +484,7 @@ final class World {
         guard tag.name != key else { return }
         tag.name = key
         tag.childNodes.forEach { $0.removeFromParentNode() }
-        tag.addChildNode(Props.label(text, size: 0.47, ink: affordable ? 0x2B2140 : 0xB9324A, plate: 0xFFF8E6))
+        tag.addChildNode(Props.label(text, size: 0.47, ink: affordable ? 0x1E2A33 : 0xB3341F, plate: 0xF6EEDC))
     }
     func hidePrices() { tags.values.forEach { $0.childNodes.forEach { $0.removeFromParentNode() }; $0.name = nil } }
 
@@ -363,6 +492,14 @@ final class World {
 
     func update(_ dt: Float) {
         clock += dt
+        // Whoever moves is worth looking at; so is a beast on the land.
+        let mover = settlers.first { $0.speed > 0 }, beast = grummle.root.isHidden ? nil : grummle.root.simdPosition + V3(0, 0.8, 0)
+        for c in settlers {
+            let other = mover.flatMap { $0 === c ? nil : $0.root.simdPosition + V3(0, 0.9, 0) }
+            let near = beast.flatMap { simd_distance($0, c.root.simdPosition) < 9 ? $0 : nil }
+            c.watch = near ?? other
+        }
+        pip.watch = mover.map { $0.root.simdPosition + V3(0, 0.9, 0) }
         for c in settlers where !c.root.isHidden { c.update(dt) }
         for c in idlers { c.update(dt) }
         pip.update(dt)
@@ -371,12 +508,30 @@ final class World {
             let a = led.root.simdPosition, b = leader.root.simdPosition
             let gap = SIMD2(b.x - a.x, b.z - a.z), far = simd_length(gap)
             if far > 1.05 {
-                let p = SIMD2(a.x, a.z) + gap / far * min(far - 1.05, 11 * dt)
+                var p = SIMD2(a.x, a.z) + gap / far * min(far - 1.05, 11 * dt)
+                // It goes round things as well, unless it has fallen far behind.
+                if far < 3 { for (o, r) in obstacles + townObstacles {
+                    let away = p - o, near = simd_length(away)
+                    if near < r + 0.2, near > 0.001 { p = o + away / near * (r + 0.2) }
+                } }
                 led.root.simdPosition = Terrain3D.ground(p)
                 turn(led.root, toward: atan2(gap.x, gap.y), dt)
                 led.speed = 1
             } else { led.speed = 0 }
             led.update(dt)
+        }
+        for i in bolters.indices.reversed() {
+            bolters[i].age += dt
+            let (h, way, age) = bolters[i], a = h.root.simdPosition
+            // A moment to look round, and then it is gone.
+            if age > 0.35 {
+                h.root.simdPosition = Terrain3D.ground(SIMD2(a.x, a.z) + way * 9.5 * smooth((age - 0.35) * 2) * dt); h.speed = 1.8
+                if Int(age * 9) != Int((age - dt) * 9) { puff(at: h.root.simdPosition, count: 3, size: 0.25) }
+            }
+            turn(h.root, toward: atan2(way.x, way.y), dt)
+            h.root.opacity = CGFloat(1 - smooth((age - 2.3) / 0.5))
+            h.update(dt)
+            if age > 2.8 { h.root.removeFromParentNode(); bolters.remove(at: i) }
         }
         if !grummle.root.isHidden {
             grummleUp = min(1, grummleUp + dt * 3)
@@ -385,30 +540,26 @@ final class World {
             turn(grummle.root, toward: sin(clock * 1.3) * 1.2, dt)
             grummle.update(dt)
         }
-        for (i, cloud) in clouds.enumerated() {
-            cloud.simdPosition.x += dt * (0.35 + Float(i % 3) * 0.12)
-            if cloud.simdPosition.x > 60 { cloud.simdPosition.x = -60 }
-        }
         for i in effects.indices.reversed() {
             effects[i].age += dt
             effects[i].step(effects[i].node, effects[i].age / effects[i].life)
             if effects[i].age >= effects[i].life { effects[i].node.removeFromParentNode(); effects.remove(at: i) }
         }
         haven.simdEulerAngles = V3(0, 0, sin(clock * 31) * 0.016 * quake); town.simdEulerAngles = haven.simdEulerAngles
-        eyeNow = follow(eyeNow, eye, glide, dt)
-        targetNow = follow(targetNow, target, glide, dt)
+        crane.move(eye: eye, target: target, glide: glide, dt)
         shake = follow(shake, 0, 3, dt)
         aim()
     }
 
     private func aim() {
-        let jitter = V3(sin(clock * 47), cos(clock * 53), 0) * shake * 0.25
-        camera.simdPosition = eyeNow + jitter
-        camera.gaze(targetNow + jitter * 0.5)
+        crane.place(camera, clock: clock, shake: V3(sin(clock * 47), cos(clock * 53), 0) * shake * 0.25)
+        // Close by, the lens holds on to the subject and lets the rest go soft.
+        let far = simd_distance(crane.eye, crane.target)
+        Light.lens(camera, focus: far < 13 ? far : nil, stop: 0.32)
     }
 
     /// Jump straight to the wanted view.
-    func cut() { eyeNow = eye; targetNow = target; aim() }
+    func cut() { crane.cut(eye: eye, target: target); aim() }
     func rumble(_ amount: Float = 1) { shake = max(shake, amount) }
 
     func overview() { eye = V3(0, 40.2, 34.2); target = V3(0, -1.5, 4.0); glide = 2.4 }
@@ -428,24 +579,41 @@ final class World {
         effects.append((node, 0, life, step))
     }
 
-    func puff(at p: V3, color: UInt32 = 0xFFF6E6, count: Int = 9, size: Float = 0.3) {
+    /// A little dust where a foot comes down; none on the paved square.
+    private func footfall(_ p: V3, _ force: Float) {
+        let here = SIMD2(p.x, p.z)
+        guard simd_length(here) > 4.6, effects.count < 90, Terrain3D.height(p.x, p.z) > Terrain3D.waterLevel + Terrain3D.planet(here) else { return }
+        steps += 1
+        let turn = Float(steps) * 2.399, drift = V3(sin(turn), 0, cos(turn)) * 0.10, g = Terrain3D.ground(here)
+        effect(Vapour.smoke(0xD8BE94, steps), at: g, life: 0.75) { node, t in
+            let out = 1 - (1 - t) * (1 - t)
+            node.simdPosition = g + V3(0, 0.06 + 0.20 * out, 0) + drift * out
+            node.simdEulerAngles = V3(0, 0, turn + out)
+            node.simdScale = V3(repeating: (0.10 + 0.24 * out) * (0.6 + 0.6 * force))
+            node.opacity = CGFloat(min(1, t * 8) * (1 - t) * (1 - t) * 0.42 * force)
+        }
+    }
+
+    /// Dust kicked up from the ground.
+    func puff(at p: V3, color: UInt32 = 0xD8BE94, count: Int = 9, size: Float = 0.3) {
         for i in 0..<count {
-            let g = SCNSphere(radius: CGFloat(size)); g.segmentCount = 14
-            g.materials = [Materials.glow(Paint.ns(color))]
-            let n = SCNNode(geometry: g); n.castsShadow = false
-            let a = Float(i) / Float(count) * 2 * .pi, d = V3(sin(a), 0.5 + 0.5 * cos(a * 3), cos(a))
-            effect(n, at: p + V3(0, 0.3, 0), life: 0.6) { node, t in
-                node.simdPosition = p + V3(0, 0.3, 0) + d * smooth(t) * size * 3.6
-                node.simdScale = V3(repeating: max(0.01, 1 - t))
+            let n = Vapour.smoke(color, i)
+            let a = Float(i) * 2.399, d = V3(sin(a), 0.35 + 0.35 * Float(i % 3), cos(a)) * (0.6 + 0.4 * Float(i % 2)), spin = (Float(i % 2) - 0.5) * 1.6
+            effect(n, at: p + V3(0, 0.2, 0), life: 1.1 + Float(i % 3) * 0.25) { node, t in
+                let out = 1 - (1 - t) * (1 - t)
+                node.simdPosition = p + V3(0, 0.15, 0) + d * out * size * 2.6
+                node.simdEulerAngles = V3(0, 0, a + spin * out)
+                node.simdScale = V3(repeating: size * (0.6 + 1.6 * out))
+                node.opacity = CGFloat(min(1, t * 10) * (1 - t) * (1 - t) * 0.75)
             }
         }
     }
 
-    func float(_ text: String, at p: V3, ink: UInt32 = 0x2B2140, plate: UInt32 = 0xFFF8E6, size: Float = 0.9, life: Float = 1.8) {
+    func float(_ text: String, at p: V3, ink: UInt32 = 0x1E2A33, plate: UInt32 = 0xF6EEDC, size: Float = 0.58, life: Float = 1.8) {
         effect(Props.label(text, size: size, ink: ink, plate: plate), at: p, life: life) { node, t in
             node.simdPosition = p + V3(0, smooth(min(1, t * 2)) * 1.1, 0)
-            let s = t < 0.12 ? t / 0.12 : (t > 0.85 ? (1 - t) / 0.15 : 1)
-            node.simdScale = V3(repeating: max(0.01, s))
+            node.simdScale = V3(repeating: 0.86 + 0.14 * smooth(t / 0.14))
+            node.opacity = CGFloat(smooth(t / 0.10) * (1 - smooth((t - 0.78) / 0.22)))
         }
     }
 }
@@ -465,6 +633,7 @@ final class PlotView {
     private var grown: Float = 1
     private var sign: SCNNode?
     private var survey: SCNNode?
+    private var pit: SCNNode?
 
     init(id: Int, in parent: SCNNode) {
         self.id = id
@@ -477,6 +646,14 @@ final class PlotView {
 
     func hide(_ on: Bool) { root.isHidden = on }
 
+    /// Nobody's land again, as on the first day.
+    func clear() {
+        root.childNodes.forEach { if $0 !== outline { $0.removeFromParentNode() } }
+        outline.childNodes.forEach { $0.removeFromParentNode() }
+        owner = .none; hauler = nil; crop = nil; field = nil; sign = nil; survey = nil; spotlight = nil; pit = nil
+        grown = 1; grazed = false; found = 0
+    }
+
     /// Lets go of the hauler, for a dramatic exit. Its field goes with the next `show`.
     func release() -> Creature? {
         let h = hauler
@@ -487,19 +664,33 @@ final class PlotView {
     func graze() { grazed = true; grown = 1; field?.childNodes.first?.simdScale = V3(1, 0.12, 1) }
     func regrow() { if grazed { grazed = false; grown = 0 } }
     private var grazed = false
+    private var found = 0
+    /// The survey sign, out of the way while somebody tells a story.
+    func sign(hidden: Bool) { survey?.isHidden = hidden }
 
     func show(_ plot: Plot, state: GameState) {
         if owner != .some(plot.owner) { owner = .some(plot.owner); drawOutline(plot.owner) }
         if crop != plot.hauler?.type || (hauler == nil) != (plot.hauler == nil) { settle(plot) }
+        if plot.crater == true, pit == nil {
+            // The hole stays for the rest of the game, with ore along its rim.
+            let n = HarvestShow.crater(centre, 2.0)
+            for k in 0..<6 {
+                let a = Float(k) * 1.05 + 0.4, gem = Critters.crystals(scale: 0.55 + Float(k % 3) * 0.22), q = centre + SIMD2(sin(a), cos(a)) * 1.55
+                gem.simdPosition = Terrain3D.ground(q) + V3(0, 0.25, 0); gem.simdEulerAngles = V3(0, a * 2, 0); n.addChildNode(gem)
+            }
+            root.addChildNode(n); pit = n
+        }
         if plot.forSale != (sign != nil) {
             sign?.removeFromParentNode(); sign = nil
             if plot.forSale { let s = Props.saleSign(); s.simdPosition = Terrain3D.ground(centre + SIMD2(1.6, 1.8)); root.addChildNode(s); sign = s }
         }
-        if plot.surveyed && survey == nil && state.mode.hasLumite {
-            let stars = plot.lumiteQuality
-            let n = Props.label(stars == 0 ? "no Lumite" : String(repeating: "◆", count: stars), size: 0.55, ink: stars == 0 ? 0x6B5F86 : 0xFFFFFF, plate: stars == 0 ? 0xE7DFF5 : 0x9B3FE0)
+        // A meteor can change what is in the ground, also after a survey.
+        if plot.surveyed && (survey == nil || found != plot.lumiteQuality) {
+            let stars = plot.lumiteQuality, away = survey?.isHidden ?? false
+            survey?.removeFromParentNode(); found = stars
+            let n = Props.label(stars == 0 ? "no Lumite" : String(repeating: "◆", count: stars), size: 0.46, ink: stars == 0 ? 0x5A6670 : 0xFFFFFF, plate: stars == 0 ? 0xE4DCCB : 0x7B3FA8)
             n.simdPosition = Terrain3D.ground(centre + SIMD2(-1.4, 1.9)) + V3(0, 0.75, 0)
-            root.addChildNode(n); survey = n
+            n.isHidden = away; root.addChildNode(n); survey = n
         }
     }
 
@@ -524,33 +715,51 @@ final class PlotView {
     private func drawOutline(_ owner: Int?) {
         outline.childNodes.forEach { $0.removeFromParentNode() }
         guard let owner else { return }
-        let material = Materials.clay(Paint.player(owner), rough: 0.5, glow: Paint.player(owner))
-        material.emission.intensity = 0.25
+        // A slim rail of light, its glow on the land, and a post at each corner.
+        let material = Materials.clay(Paint.player(owner), rough: 0.4, glow: Paint.player(owner))
+        material.emission.intensity = 1.0
         material.isDoubleSided = true
-        outline.addChildNode(SCNNode(geometry: ribbon(width: 0.14, rise: 0.16).geometry(material)))
-        let corner = centre + SIMD2(-1.95, -1.95)
+        let rail = SCNNode(geometry: ribbon(width: 0.030, rise: 0.07).geometry(material)); rail.castsShadow = false
+        outline.addChildNode(rail)
+        outline.addChildNode(aura(Paint.players[owner % 4], strength: 0.50, reach: 0.30))
+        for (i, d) in [SIMD2<Float>(2.14, -2.14), SIMD2(-2.14, 2.14), SIMD2(2.14, 2.14)].enumerated() {
+            let post = Props.marker(owner), p = centre + d
+            post.simdPosition = V3(p.x, lift(p), p.y); post.simdEulerAngles = V3(0, Float(i), 0)
+            outline.addChildNode(post)
+        }
+        let corner = centre + SIMD2(-2.08, -2.08)
         let flag = Props.flag(owner)
         flag.simdPosition = V3(corner.x, lift(corner), corner.y)
-        flag.simdScale = V3(repeating: 0.01)
+        flag.simdScale = V3(1, 0.01, 1)
         outline.addChildNode(flag)
-        flag.runAction(.scale(to: 1, duration: 0.35))
+        let up = SCNAction.customAction(duration: 0.7) { n, t in let k = Float(t) / 0.7; n.simdScale = V3(1, max(0.01, 1 - powf(1 - k, 3)), 1) }
+        flag.runAction(up)
     }
 
-    /// The bright square that hops over the map during the land grant.
+    /// Colour that bleeds from the edge of the plot inwards.
+    private func aura(_ color: UInt32, strength: CGFloat, reach: Float) -> SCNNode {
+        let edge = path(0.20), rings = 5
+        var mesh = Mesh()
+        for k in 0...rings { for p in edge {
+            let q = centre + (p - centre) * (1 - reach * Float(k) / Float(rings))
+            mesh.positions.append(V3(q.x, lift(q) + 0.07, q.y)); mesh.normals.append(V3(0, 1, 0)); mesh.colors.append(V3(1, 1, 1)); mesh.sway.append(Float(k) / Float(rings))
+        } }
+        let n = UInt32(edge.count)
+        for k in 0..<UInt32(rings) { for i in 0..<n { let j = (i + 1) % n, a = k * n; mesh.indices += [a + i, a + j, a + n + i, a + j, a + n + j, a + n + i] } }
+        let m = Materials.glow(Paint.ns(color)); m.isDoubleSided = true; m.writesToDepthBuffer = false
+        m.blendMode = .alpha
+        m.shaderModifiers = [.fragment: "#pragma body\nfloat fade = 1.0 - _surface.diffuseTexcoord.x; _output.color *= fade * fade * \(strength);"]
+        let node = SCNNode(geometry: mesh.swayingGeometry(m)); node.castsShadow = false; node.renderingOrder = 2
+        return node
+    }
+
+    /// The square of light that moves over the map during the land grant.
     private var spotlight: SCNNode?
     func light(_ on: Bool) {
         if on && spotlight == nil {
             let n = SCNNode()
-            n.addChildNode(SCNNode(geometry: ribbon(width: 0.30, rise: 0.34).geometry(Materials.glow(Paint.ns(0xFFD21F), 1.1))))
-            var sheet = Mesh()
-            let cells = 14, half = Terrain3D.tile / 2 - 0.2
-            for j in 0...cells { for i in 0...cells {
-                let p = centre + SIMD2(Float(i) / Float(cells) * 2 - 1, Float(j) / Float(cells) * 2 - 1) * half
-                sheet.positions.append(V3(p.x, lift(p) + 0.14, p.y)); sheet.normals.append(V3(0, 1, 0)); sheet.colors.append(V3(1, 1, 1))
-            } }
-            for j in 0..<cells { for i in 0..<cells { let a = UInt32(j * (cells + 1) + i), m = UInt32(cells + 1); sheet.indices += [a, a + m, a + 1, a + 1, a + m, a + m + 1] } }
-            let m = Materials.glow(Paint.ns(0xFFF3A0), 1); m.transparency = 0.42; m.writesToDepthBuffer = false
-            n.addChildNode(SCNNode(geometry: sheet.geometry(m)))
+            n.addChildNode(SCNNode(geometry: ribbon(width: 0.12, rise: 0.22).geometry(Materials.glow(Paint.ns(0xFFD27A), 1.5))))
+            n.addChildNode(aura(0xFFD27A, strength: 0.85, reach: 0.85))
             n.childNodes.forEach { $0.castsShadow = false }
             root.addChildNode(n); spotlight = n
         }
@@ -607,9 +816,10 @@ final class PlotView {
         grown = 0
     }
 
+    private static let earth = Terrain3D.groundMaterial()
     /// Worked earth, in the colour of the trade.
     private func soil(_ type: Resource, _ owner: SCNNode) -> SCNNode {
-        let (a, b): (UInt32, UInt32) = switch type { case .grain: (0xA9683C, 0xC98850); case .voltite: (0x8ED9D0, 0xC4F2E8); case .ferrite: (0xA3674F, 0xD08B62); case .lumite: (0xB08ADB, 0xD9BFF5) }
+        let (a, b): (UInt32, UInt32) = switch type { case .grain: (0x5C4030, 0x8A6444); case .voltite: (0x55666C, 0x78898C); case .ferrite: (0x6E3D2E, 0x99593F); case .lumite: (0x544764, 0x7B6C8C) }
         var mesh = Mesh()
         let n = 26, half: Float = 2.12
         for j in 0..<n { for i in 0..<n {
@@ -624,7 +834,7 @@ final class PlotView {
             mesh.colors.append(mix(Paint.hex(a), Paint.hex(b), 0.5 + 0.5 * sin(Float(j) * 1.55)))
         } }
         for j in 0..<(n - 1) { for i in 0..<(n - 1) { let q = UInt32(j * n + i), m = UInt32(n); mesh.indices += [q, q + m, q + 1, q + 1, q + m, q + m + 1] } }
-        let node = SCNNode(geometry: mesh.geometry(Materials.clay(.white, rough: 0.95)))
+        let node = SCNNode(geometry: mesh.geometry(Self.earth))
         node.castsShadow = false
         owner.addChildNode(node)
         node.name = "soil"

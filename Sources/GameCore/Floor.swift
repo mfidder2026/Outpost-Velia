@@ -69,11 +69,20 @@ public struct TradingFloor: Codable, Sendable {
     public var lastTrade: Trade?
     public var partners: [Int]          // private deal: the two settlers holding Fire
     public var winner: Int?             // land only
+    /// Sellers with nothing (more) to sell and buyers who have all they want.
+    /// They may stay on the floor, but nobody has to wait for them.
+    public var done: [Bool]?
+    /// Land: the highest bid so far, and how often it came in the last seconds.
+    public var topBid: Double?
+    public var overtime: Int?
 
     /// How far off the ladder the benches are, as a share of the span.
     public static let bench = 0.12
     public static let goodsSpan = 35.0
     public static let landSpan = 120.0
+    /// A higher bid in the last seconds of a land auction gives everybody
+    /// this long to answer it.
+    public static let lastCall = 4.0
 
     public var span: Double { high - low }
     public var buyerBench: Double { low - span * Self.bench }
@@ -86,6 +95,7 @@ public struct TradingFloor: Codable, Sendable {
         case .out: false
         }
     }
+    private func deals(_ pid: Int) -> Bool { isActive(pid) && done?[pid] != true }
 
     public var resource: Resource? {
         if case .goods(let resource) = kind { return resource }
@@ -94,7 +104,7 @@ public struct TradingFloor: Codable, Sendable {
 
     /// Highest bid on the floor, earliest arrival first on ties.
     public func bestBuyer(among ids: [Int]? = nil) -> Int? {
-        let candidates = (ids ?? Array(roles.indices)).filter { roles[$0] == .buy && isActive($0) }
+        let candidates = (ids ?? Array(roles.indices)).filter { roles[$0] == .buy && deals($0) }
         return candidates.min {
             price[$0] != price[$1] ? price[$0] > price[$1] : arrival[$0] < arrival[$1]
         }
@@ -102,7 +112,7 @@ public struct TradingFloor: Codable, Sendable {
 
     /// Lowest ask on the floor, earliest arrival first on ties.
     public func bestSeller(among ids: [Int]? = nil) -> Int? {
-        let candidates = (ids ?? Array(roles.indices)).filter { roles[$0] == .sell && isActive($0) }
+        let candidates = (ids ?? Array(roles.indices)).filter { roles[$0] == .sell && deals($0) }
         return candidates.min {
             price[$0] != price[$1] ? price[$0] < price[$1] : arrival[$0] < arrival[$1]
         }
@@ -252,6 +262,7 @@ extension GameState {
 
     private mutating func tickTrading(_ dt: Double, inputs: [Int: FloorInput]) {
         guard var f = floor else { return }
+        if let resource = f.resource { f.done = players.map { isDone($0.id, f, resource) } }
         updatePrivateDeal(&f, inputs: inputs)
 
         var moved = false
@@ -275,12 +286,32 @@ extension GameState {
         f.idle = (moved || traded) ? 0 : f.idle + dt
         // The clock crawls while goods are moving and hurries when nobody does.
         let rate: Double
-        if case .land = f.kind { rate = f.idle > 2.5 ? 2.5 : 1 }
+        if case .land = f.kind {
+            rate = f.idle > 2.5 && f.timer > TradingFloor.lastCall ? 2.5 : 1
+            // No sniping: a new highest bid at the last moment can be answered.
+            if let leader = f.bestBuyer(), f.price[leader] >= (f.topBid ?? f.low - 1) + 1 {
+                f.topBid = f.price[leader]
+                if f.timer < TradingFloor.lastCall {
+                    f.timer = TradingFloor.lastCall
+                    f.overtime = (f.overtime ?? 0) + 1
+                }
+            }
+        }
         else if f.sinceTrade < 0.8 { rate = 0.3 }
         else { rate = f.idle > 1.5 ? 4 : 1 }
         f.timer -= dt * rate
         floor = f
         if f.timer <= 0 { closeFloor() }
+    }
+
+    /// Out of goods, down to what they need themselves, or fully stocked.
+    private func isDone(_ pid: Int, _ f: TradingFloor, _ resource: Resource) -> Bool {
+        let amount = players[pid].amount(resource)
+        switch f.roles[pid] {
+        case .sell: return amount <= 0 || f.guarding[pid] || f.plans[pid].map { amount <= $0.target } == true
+        case .buy: return f.plans[pid].map { amount >= $0.target } == true
+        case .out: return true
+        }
     }
 
     /// Two humans, one buying and one selling, both holding Fire: everyone

@@ -7,12 +7,14 @@ public enum GlobalEvent: String, Codable, CaseIterable, Sendable {
     case solarFlare       // all voltite haulers produce extra
     case causticShowers   // grain up, voltite down
     case depotFire        // depot stock destroyed, depot cannot sell
-    case meteorImpact     // destroys a hauler, creates a rich lumite plot
+    case meteorImpact     // leaves a crater full of ore, whoever's land it is
     case gammaBurst       // a middle-ranked hauler runs away crazy
-    case raiderShip       // steals all ferrite (or lumite in tournament)
+    case raiderShip       // empties every shop (and takes all lumite in tournament)
+    case tradeConvoy      // full shelves, low prices
+    case strays           // the settler in last place finds a free hauler
 
     /// Most events spoil (or bless) the harvest; these wait until it is in.
-    public var followsHarvest: Bool { self == .raiderShip || self == .depotFire }
+    public var followsHarvest: Bool { [.raiderShip, .depotFire, .tradeConvoy].contains(self) }
 }
 
 public struct GlobalEventSpec: Sendable {
@@ -35,30 +37,36 @@ public struct Mail: Sendable {
 public enum EventTable {
 
     public static let globalSpecs: [GlobalEventSpec] = [
-        .init(event: .tremors, chance: 11, maxOccurrences: 2, title: "Velia Rolls Over",
-              text: "The whole planet shifts in its sleep. Drills everywhere jump out of their holes.",
+        .init(event: .tremors, chance: 11, maxOccurrences: 2, title: "Velia Turns Over",
+              text: "The whole planet shifts in its sleep. Every drill on the surface jumps out of its hole.",
               effect: "Mining yields are halved"),
-        .init(event: .locustSwarm, chance: 11, maxOccurrences: 2, title: "Snackwings!",
-              text: "A cloud of tiny winged gourmets descends on the best-looking farms.",
+        .init(event: .locustSwarm, chance: 11, maxOccurrences: 2, title: "Glasswings",
+              text: "Locusts with wings like windows. They always know who has the best farms.",
               effect: "The leader's Grain is at risk"),
         .init(event: .solarFlare, chance: 11, maxOccurrences: 2, title: "Double Sunrise",
-              text: "The sun does an encore. Every solar sail on the planet is glowing.",
+              text: "The second sun swings close. Every collector on the planet runs hot.",
               effect: "+1 Voltite per collector"),
-        .init(event: .causticShowers, chance: 11, maxOccurrences: 2, title: "Lemonade Rain",
-              text: "Warm, yellow and slightly fizzy. Crops adore it. Electronics do not.",
+        .init(event: .causticShowers, chance: 11, maxOccurrences: 2, title: "Amber Rain",
+              text: "Warm, yellow and mildly acidic. Crops thrive on it. Electronics do not.",
               effect: "+1 Grain per farm, half Voltite"),
         .init(event: .depotFire, chance: 7, maxOccurrences: 1, title: "Fire at the Depot",
-              text: "Somebody stacked the fireworks next to the toaster. The shelves are empty.",
+              text: "Somebody stored the fuel cells next to the stove. The shelves are empty.",
               effect: "The Depot has nothing to sell"),
-        .init(event: .meteorImpact, chance: 9, maxOccurrences: 2, title: "Incoming!",
-              text: "A falling star lands exactly where a hauler was standing.",
-              effect: "One hauler lost"),
+        .init(event: .meteorImpact, chance: 13, maxOccurrences: 2, title: "Incoming",
+              text: "A mountain of ore falls out of the sky. Whoever owns the hole owns a fortune.",
+              effect: "The richest ground on Velia"),
         .init(event: .gammaBurst, chance: 9, maxOccurrences: 2, title: "Hauler on the Loose",
-              text: "One hauler has read a pamphlet about freedom and walked into the sunset.",
+              text: "A burst of static, and one hauler decides that it no longer works here.",
               effect: "One hauler lost"),
-        .init(event: .raiderShip, chance: 7, maxOccurrences: 1, title: "The Magpie Fleet",
-              text: "Raiders with excellent manners and no morals vacuum up anything shiny.",
-              effect: "They take every last piece"),
+        .init(event: .raiderShip, chance: 12, maxOccurrences: 2, title: "The Magpie Fleet",
+              text: "Raiders with excellent manners and no morals. They have come to do some shopping.",
+              effect: "Every shop is emptied"),
+        .init(event: .tradeConvoy, chance: 8, maxOccurrences: 1, title: "The Slow Convoy",
+              text: "Three freighters, eleven years late, with everything the colony ordered before it existed.",
+              effect: "Full shelves, low prices"),
+        .init(event: .strays, chance: 9, maxOccurrences: 2, title: "Strays",
+              text: "Haulers that ran away years ago have been living in the hills. One of them misses having a job.",
+              effect: "Somebody gets a free hauler"),
     ]
 
     public static func spec(_ event: GlobalEvent) -> GlobalEventSpec {
@@ -88,15 +96,17 @@ public enum EventTable {
             return nil
 
         case .meteorImpact:
-            let installed = state.plots.filter { $0.hauler != nil }
-            guard !installed.isEmpty else { return nil }
-            let victim = installed[rng.next(int: installed.count)]
-            state.plots[victim.id].hauler = nil
-            if victim.terrain != .river {
-                state.plots[victim.id].lumiteQuality = 3
-                state.plots[victim.id].surveyed = true
-            }
-            return victim.id
+            // On dry land: often nobody's, and then there is something to fight over.
+            let dry = state.plots.filter { $0.terrain != .river && $0.crater != true }
+            let free = dry.filter { $0.owner == nil }, busy = dry.filter { $0.hauler != nil }
+            let pool = !free.isEmpty && (busy.isEmpty || rng.chance(50)) ? free : busy.isEmpty ? dry : busy
+            guard !pool.isEmpty else { return nil }
+            let spot = pool[rng.next(int: pool.count)].id
+            state.plots[spot].hauler = nil
+            state.plots[spot].lumiteQuality = 3
+            state.plots[spot].surveyed = true
+            state.plots[spot].crater = true
+            return spot
 
         case .gammaBurst:
             let middle = Array(state.ranking().dropFirst().prefix(2)) // ranks 2 and 3
@@ -109,12 +119,32 @@ public enum EventTable {
             return runaway.id
 
         case .raiderShip:
-            let stolen: Resource = state.mode.pirateTargetsLumite ? .lumite : .ferrite
-            for i in state.players.indices { state.players[i].stock[stolen] = 0 }
-            state.depotStock[stolen] = 0
+            if state.mode.pirateTargetsLumite { for i in state.players.indices { state.players[i].stock[.lumite] = 0 } }
+            for resource in Resource.allCases { state.depotStock[resource] = 0 }
+            // Empty shelves make everything that is left worth more.
+            for resource in trade { state.depotBase[resource] = state.depotPrice(resource) * 8 / 5 }
+            return nil
+
+        case .tradeConvoy:
+            for resource in trade {
+                state.depotStock[resource, default: 0] += resource == .ferrite ? 8 : 12
+                state.depotBase[resource] = max(resource.depotSellPrice * 7 / 10, state.depotPrice(resource) * 2 / 3)
+            }
+            return nil
+
+        case .strays:
+            // It feels sorry for whoever is furthest behind.
+            for pid in state.ranking().reversed() {
+                guard let plot = state.plots.first(where: { $0.owner == pid && $0.hauler == nil }) else { continue }
+                let type: Resource = switch plot.terrain { case .river: .grain; case .plains: .voltite; case .mountain: .ferrite }
+                state.plots[plot.id].hauler = Hauler(type: plot.crater == true ? .ferrite : type, pricePaid: 0)
+                return plot.id
+            }
             return nil
         }
     }
+
+    private static let trade: [Resource] = [.grain, .voltite, .ferrite]
 
     /// What an event really did, with names and numbers. Nobody is "you" in
     /// GameCore; the interface names the settlers.
@@ -140,43 +170,51 @@ public enum EventTable {
         case .depotFire:
             return "The Depot has nothing left to sell"
         case .meteorImpact:
-            guard let plot = report.struckPlot, let type = report.lostHauler else { return "It missed everybody" }
-            let gift = state.mode.hasLumite && state.plots[plot].lumiteQuality > 0 && state.plots[plot].terrain != .river
-            return "\(owner(plot)) loses a \(type.displayName) hauler" + (gift ? ", but the crater is full of Lumite" : "")
+            guard let plot = report.struckPlot else { return "It missed everybody" }
+            guard let type = report.lostHauler else {
+                return state.plots[plot].owner == nil ? "A crater full of ore, and nobody owns it yet" : "\(owner(plot)) now owns a crater full of ore"
+            }
+            return "\(owner(plot)) loses a \(type.displayName) hauler, but owns a crater full of ore"
         case .gammaBurst:
             guard let plot = report.struckPlot, let type = report.lostHauler else { return "It changed its mind and came back" }
             return "\(owner(plot)) loses a \(type.displayName) hauler"
         case .raiderShip:
-            let type: Resource = state.mode.pirateTargetsLumite ? .lumite : .ferrite
-            let total = report.perPlayer.reduce(0) { $0 + ($1.stolen?[type] ?? 0) }
-            return total > 0 ? "\(total) \(type.displayName) stolen. Nobody has any left" : "Nobody had any \(type.displayName). They left a polite note"
+            let gone = -(report.shelves ?? [:]).values.reduce(0, +)
+            let lumite = report.perPlayer.reduce(0) { $0 + ($1.stolen?[.lumite] ?? 0) }
+            return (gone > 0 ? "\(gone) goods gone from the shops" : "The shops were already empty")
+                + (lumite > 0 ? ", and \(lumite) Lumite from the settlers" : "") + ". Prices shoot up"
+        case .tradeConvoy:
+            return "\((report.shelves ?? [:]).values.reduce(0, +)) goods for the shops. Prices drop"
+        case .strays:
+            guard let plot = report.struckPlot, let type = state.plots[plot].hauler?.type else { return "It looked around and went back to the hills" }
+            return "\(owner(plot)) gets a \(type.displayName) hauler for free"
         }
     }
 
     // MARK: - Mail
 
     public static let mail: [Mail] = [
-        .init(id: "soup", positive: true, text: "Your aunt sent soup. A LOT of soup.", effect: "+3 Grain, +2 Voltite"),
+        .init(id: "soup", positive: true, text: "Your aunt sent soup. Forty litres of it.", effect: "+3 Grain, +2 Voltite"),
         .init(id: "hitchhiker", positive: true, text: "A hitchhiker paid for the ride with the spare engine he was sitting on.", effect: "+2 Ferrite"),
-        .init(id: "pageant", positive: true, text: "Your hauler won \"Shiniest Knees\" at the town pageant.", effect: "prize money"),
-        .init(id: "ballet", positive: true, text: "Your hauler did ballet in the square. People threw coins. At it, then for it.", effect: "tips"),
-        .init(id: "farmgrant", positive: true, text: "The Charter loves photos of vegetables. It pays per farm.", effect: "$20 per Grain plot"),
-        .init(id: "plumbing", positive: true, text: "You fixed the fountain by kicking it. The town is grateful.", effect: "a reward"),
-        .init(id: "postcard", positive: true, text: "That ugly postcard you kept is now art.", effect: "a sale"),
-        .init(id: "staring", positive: true, text: "You beat a rock in a staring contest. PIP had bet on the rock.", effect: "winnings"),
-        .init(id: "crowd", positive: true, text: "Your fan club back home (both of them) raised some money.", effect: "a donation"),
-        .init(id: "invention", positive: true, text: "Your patent for edible socks finally paid out.", effect: "royalties"),
-        .init(id: "refund", positive: true, text: "The Charter overcharged you for oxygen. With interest!", effect: "a big refund"),
-        .init(id: "buttons", positive: true, text: "You found a jar of antique buttons under the porch.", effect: "a small sale"),
+        .init(id: "pageant", positive: true, text: "Your hauler won \"Best Maintained\" at the district fair.", effect: "prize money"),
+        .init(id: "ballet", positive: true, text: "Your hauler malfunctioned in the square. People took it for art, and paid.", effect: "tips"),
+        .init(id: "farmgrant", positive: true, text: "The Charter has discovered agriculture. It pays a subsidy per farm.", effect: "$20 per Grain plot"),
+        .init(id: "plumbing", positive: true, text: "You repaired the water pump by kicking it. The council is grateful.", effect: "a reward"),
+        .init(id: "postcard", positive: true, text: "That ugly postcard you kept is a collector's item now.", effect: "a sale"),
+        .init(id: "staring", positive: true, text: "You beat a rock in a staring contest. PIP had money on the rock.", effect: "winnings"),
+        .init(id: "crowd", positive: true, text: "Your investors back home (both of them) sent more money.", effect: "a donation"),
+        .init(id: "invention", positive: true, text: "Your patent on self-heating socks has finally paid out.", effect: "royalties"),
+        .init(id: "refund", positive: true, text: "The Charter overcharged you for oxygen. It even pays interest.", effect: "a big refund"),
+        .init(id: "buttons", positive: true, text: "You found a jar of pre-war coins behind the airlock.", effect: "a small sale"),
         .init(id: "homestead", positive: true, text: "A clerk stamped the wrong form. You own another plot. Say nothing.", effect: "+1 plot of land"),
-        .init(id: "picnic", positive: false, text: "Something in a very small hat held a picnic in your pantry.", effect: "half your Grain is gone"),
-        .init(id: "hiccups", positive: false, text: "Your hauler has the hiccups. The mechanic charges per hic.", effect: "a repair bill"),
-        .init(id: "drillbits", positive: false, text: "The drills are worn down to toothpicks.", effect: "$75 per mine"),
-        .init(id: "windows", positive: false, text: "Birds have discovered your solar sails. All of them. All at once.", effect: "$40 per collector"),
-        .init(id: "karaoke", positive: false, text: "Your karaoke night ended in structural damage.", effect: "a repair bill"),
-        .init(id: "balloon", positive: false, text: "Your hot-air balloon was more of a hot-air roof remover.", effect: "a repair bill"),
-        .init(id: "snailrace", positive: false, text: "You bet on the fast snail. There was no fast snail.", effect: "a lost bet"),
-        .init(id: "cactus", positive: false, text: "You hugged the wrong plant. The clinic had questions.", effect: "a medical bill"),
+        .init(id: "picnic", positive: false, text: "Something small and well organised got into your grain store.", effect: "half your Grain is gone"),
+        .init(id: "hiccups", positive: false, text: "Your hauler has developed a stammer. The mechanic charges by the syllable.", effect: "a repair bill"),
+        .init(id: "drillbits", positive: false, text: "Your drills have worn down to stubs.", effect: "$75 per mine"),
+        .init(id: "windows", positive: false, text: "The local birds have discovered your collectors. All of them, all at once.", effect: "$40 per collector"),
+        .init(id: "karaoke", positive: false, text: "Your housewarming ended in structural damage.", effect: "a repair bill"),
+        .init(id: "balloon", positive: false, text: "Your weather balloon came down through a neighbour's roof.", effect: "a repair bill"),
+        .init(id: "snailrace", positive: false, text: "You bet on the fast hauler. There was no fast hauler.", effect: "a lost bet"),
+        .init(id: "cactus", positive: false, text: "You shook hands with the wrong plant. The clinic had questions.", effect: "a medical bill"),
         .init(id: "paperwork", positive: false, text: "Page 94 of your land deed was a drawing of a horse. The claim is void.", effect: "you lose a plot"),
     ]
 
