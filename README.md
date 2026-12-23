@@ -1,13 +1,15 @@
 # Outpost Velia
 
+<img src="docs/screenshots/title.jpg" alt="The title screen: the town of Haven, with the colony ship behind it">
+
 A retro science fiction colony game for the Mac, in 3D, for one to four people
 on one keyboard. Claim land, put robot haulers to work, and then walk onto the
 trading floor, where **the place you stand is the price you pay**.
 
 It is in the spirit of the great trade-and-build games of the early eighties.
 **Clean room:** only the kind of rules is inspired by them. Every name, text,
-model, texture, tune and sound is made by the code in this repository; there
-is not a single asset file.
+model, texture, tune and sound is made by the code in this repository; the game
+does not use a single asset file.
 
 ## Play
 
@@ -28,7 +30,14 @@ turn Velia into a colony. But something in the hills is humming.
 PIP tells one chapter at the start of every round, and how it all ends depends
 on how well the whole colony did.
 
+| | |
+|---|---|
+| <img src="docs/screenshots/story.jpg" alt="PIP greets the four settlers on the square"> | <img src="docs/screenshots/film.jpg" alt="The settlers hum along around the fountain at dusk"> |
+| PIP opens every round | A film between two rounds |
+
 ## The settlers
+
+<img src="docs/screenshots/settler.jpg" alt="Choosing a settler: Madame Oolu, a robed cephalopod">
 
 | Settler | Species | Talent |
 |---|---|---|
@@ -42,6 +51,16 @@ on how well the whole colony did.
 | Professor Lank | Stiltling, a three-eyed scholar | Double pay for catching the Umber |
 
 ## A round
+
+| | |
+|---|---|
+| <img src="docs/screenshots/build.jpg" alt="Buying a Grain hauler in the shops of Haven"> | <img src="docs/screenshots/production.jpg" alt="The map in production, with the yield above every plot"> |
+| Build: buy a hauler and lead it to your land | Production: every plot shows what it made |
+
+| | |
+|---|---|
+| <img src="docs/screenshots/land-auction.jpg" alt="Settlers walk up the floor to bid on a plot"> | <img src="docs/screenshots/market.jpg" alt="Buyers and sellers walk towards each other on the trading floor"> |
+| Land auction: walk further to bid more | Market: meet somebody and the goods change hands |
 
 1. **Land.** A frame hops over the map. Press Fire on the plot you
    want. Rivers are best for Grain, mountains for Ferrite, plains for Voltite.
@@ -80,6 +99,8 @@ your own name. Short films between the rounds tell the story; `Space` skips them
 
 ### When things happen
 
+<img src="docs/screenshots/raiders.jpg" alt="The Magpie Fleet hovers over Haven and empties the shops">
+
 In about half of the rounds, but never in the first or the last one, something
 happens to everybody, and you see it happen on the map:
 
@@ -95,6 +116,11 @@ happens to everybody, and you see it happen on the map:
 | The Magpie Fleet | Raiders empty every shop and prices shoot up. In Lumite rush they take everybody's Lumite too |
 | The Slow Convoy | Three old freighters fill the shops, prices drop |
 | Strays | The last settler with an empty plot gets a free hauler |
+
+| | |
+|---|---|
+| <img src="docs/screenshots/fire.jpg" alt="The shops of Haven are on fire"> | <img src="docs/screenshots/meteor.jpg" alt="A fresh meteor crater between the plots"> |
+| Fire at the Depot | Incoming: a crater full of ore |
 
 ## Keys
 
